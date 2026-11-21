@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Copy, Check, AlertTriangle, ShieldCheck, Terminal, Trash2 } from 'lucide-react';
+import { Plus, Copy, Check, AlertTriangle, Terminal, Trash2 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -199,7 +199,7 @@ export const SdkKeysPage: React.FC = () => {
 {`import { SwitchyardClient } from '@switchyard/sdk-node';
 
 const client = new SwitchyardClient({
-  apiKey: process.env.SWITCHYARD_SERVER_KEY,
+  apiKey: "${serverKeySnippet}",
 });
 
 await client.waitForReady();

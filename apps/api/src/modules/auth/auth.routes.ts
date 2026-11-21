@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { authService } from './auth.service.js';
 import { requireAuth } from '../../lib/auth-middleware.js';
+import { authRateLimiter } from '../../lib/rateLimiter.js';
 
 export const authRouter = Router();
 
@@ -38,7 +39,7 @@ function clearRefreshCookie(res: Response): void {
   });
 }
 
-authRouter.post('/signup', async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/signup', authRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const validated = SignupSchema.parse(req.body);
     const result = await authService.signup(validated);
@@ -54,7 +55,7 @@ authRouter.post('/signup', async (req: Request, res: Response, next: NextFunctio
   }
 });
 
-authRouter.post('/login', async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/login', authRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const validated = LoginSchema.parse(req.body);
     const result = await authService.login(validated);

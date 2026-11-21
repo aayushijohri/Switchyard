@@ -1,7 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { ValidationError, ConflictError } from '../src/lib/errors.js';
 import { prisma } from '../src/lib/db.js';
 
 describe('API Foundation & Endpoints (app.ts)', () => {

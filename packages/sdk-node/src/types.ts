@@ -1,4 +1,4 @@
-import { EvaluationContext, EvaluationResult, FlagDefinition } from '@switchyard/eval-core';
+import { FlagDefinition } from '@switchyard/eval-core';
 
 export interface SwitchyardClientOptions {
   apiKey: string;

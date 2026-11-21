@@ -3,8 +3,6 @@ import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
-  Copy,
-  Check,
   AlertTriangle,
   Plus,
   Trash2,
@@ -12,7 +10,6 @@ import {
   ChevronUp,
   Play,
   RotateCcw,
-  History as HistoryIcon,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 import { Button } from '../components/ui/Button.js';

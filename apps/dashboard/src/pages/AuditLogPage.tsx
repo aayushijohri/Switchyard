@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, History } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 
 export const AuditLogPage: React.FC = () => {

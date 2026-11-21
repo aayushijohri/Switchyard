@@ -1,6 +1,6 @@
 import { randomBytes, createHash } from 'node:crypto';
 import { prisma } from '../../lib/db.js';
-import { ForbiddenError, NotFoundError, UnauthenticatedError } from '../../lib/errors.js';
+import { NotFoundError, UnauthenticatedError } from '../../lib/errors.js';
 import { auditService } from '../audit/audit.service.js';
 
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';

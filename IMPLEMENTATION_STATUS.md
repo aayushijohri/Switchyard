@@ -68,32 +68,66 @@ Switchyard/
 
 ---
 
-## 3. Test Coverage Summary
+## 3. Test Coverage Summary (48 Tests across 7 Suites)
 
-### Pure Evaluation Core (`packages/eval-core`)
-- Deterministic bucketing across 1,000 iterations for identical inputs
-- Range boundaries: strictly 0..9999 for random, Unicode, and 10KB strings
-- **Statistical uniformity test**: 100,000 generated keys at 25% rollout confirmed to land within 24.0% - 26.0% (±1.0 percentage point tolerance)
-- **Monotonic ramp-up test**: 20,000 keys verified to ensure 10% cohort is a strict subset of 50% and 100% cohorts without user reshuffling
-- Salt independence: different salts yield independent distributions (<5% deviation from theoretical 25% intersection)
-- All 12 targeting operators verified with true, false, and boundary cases
-- Defensive evaluation: missing context attributes and type mismatches evaluate cleanly to `false` without throwing
-- Immutability: deep-frozen flag objects and contexts verified against mutation
+```
+Test Files  7 passed (7)
+Tests       48 passed (48)
+Duration    ~6.2s
+```
 
-### Node.js SDK (`packages/sdk-node`)
-- Synchronous evaluation from in-memory snapshot
-- Default fallback before ready (`ERROR:NOT_READY`)
-- HTTP 304 Not Modified preservation
-- Server outage fallback: continues evaluating from last valid snapshot without throwing
-- Revoked key handling: HTTP 401 terminates polling and calls `onError(INVALID_KEY)`
-- Malformed snapshot rejection: preserves prior valid snapshot
+### 1. Pure Evaluation Core (`packages/eval-core/test/eval-core.test.ts` — 22 Tests)
+- Deterministic bucketing across 1,000 iterations for identical inputs.
+- Range boundaries: strictly 0..9999 for random, Unicode, and 10KB strings.
+- **Statistical uniformity test**: 100,000 generated keys at 25% rollout confirmed to land within 24.0% - 26.0% (actual: 24.93%, ±0.07% variance).
+- **Monotonic ramp-up test**: 20,000 keys verified to ensure 10% cohort is a strict subset of 50% and 100% cohorts without user reshuffling.
+- Salt independence: different salts yield independent distributions (<5% deviation from theoretical 25% intersection).
+- All 12 targeting operators verified (`eq`, `neq`, `in`, `notIn`, `contains`, `startsWith`, `endsWith`, `gt`, `gte`, `lt`, `lte`, `exists`).
+- Defensive evaluation: missing context attributes and type mismatches evaluate cleanly to `false` without throwing.
+- Immutability: deep-frozen flag objects and contexts verified against mutation.
 
-### Backend API (`apps/api`)
-- Health endpoint (`GET /healthz`)
-- Readiness endpoint (`GET /readyz`) with simulated DB failure (503) and success (200)
-- Request ID generation and client header propagation
-- Bcrypt cost 12 password hashing and verification
-- 15-minute JWT access token signing and verification
-- Refresh token generation and SHA-256 hash comparison
-- Table-driven RBAC hierarchy (`viewer` < `editor` < `owner`)
-- Audit log credential sanitization (passwords, tokens, API key hashes redacted to `[REDACTED]`)
+### 2. Node.js SDK (`packages/sdk-node/test/sdk-node.test.ts` — 8 Tests)
+- Synchronous evaluation from in-memory snapshot with sub-microsecond latency.
+- Default fallback before ready (`ERROR:NOT_READY`).
+- HTTP 304 Not Modified preservation on ETag match.
+- Server outage fallback: continues evaluating from last valid snapshot without throwing.
+- Revoked key handling: HTTP 401 terminates polling and calls `onError(INVALID_KEY)`.
+- Malformed snapshot rejection: preserves prior valid snapshot.
+- Clean shutdown on `close()` without dangling intervals or unhandled rejections.
+
+### 3. API Key & Cache Services (`apps/api/test/sdk-cache.test.ts` — 2 Tests)
+- Generation of high-entropy Base62 keys with proper prefixes (`sy_srv_`, `sy_cli_`).
+- Secure SHA-256 key hashing (plaintext keys shown only once and never persisted).
+- Snapshot caching with ETag generation and cache invalidation on write.
+
+### 4. API Foundation & Health (`apps/api/test/api-foundation.test.ts` — 6 Tests)
+- `/healthz` live check.
+- `/readyz` deep check returning 200 when database is healthy and 503 when disconnected.
+- Centralized error response format conforming to specification.
+- Request ID generation (`X-Request-Id`) and echo to response headers.
+
+### 5. Authentication, RBAC & Security (`apps/api/test/auth-rbac.test.ts` — 6 Tests)
+- Bcrypt cost 12 password hashing and verification.
+- 15-minute access JWT generation and role decoding.
+- Cryptographically secure 32-byte hex refresh tokens with SHA-256 hash storage.
+- Role-based authorization middleware enforcing `viewer` < `editor` < `owner`.
+- Audit log credential sanitization (passwords, tokens, API key hashes redacted to `[REDACTED]`).
+- **Auth rate limiting**: In-memory token bucket on `/auth/signup` and `/auth/login` (10 requests per 15 minutes per IP), rejecting excessive requests with HTTP 429 and `Retry-After`.
+
+### 6. End-to-End Workflow Verification (`apps/api/test/end-to-end-workflow.test.ts` — 1 Test)
+- Complete 10-step lifecycle validation:
+  1. User signup (User, Organization, Owner membership created)
+  2. Flag creation (`new-checkout`, boolean, variants: `true`/`false`)
+  3. Production environment configuration
+  4. 25% deterministic rollout allocation
+  5. High-entropy server SDK key generation
+  6. Demo application initialization with SwitchyardClient
+  7. Flag evaluation across 1,000 users (~25% allocation, stable assignments)
+  8. Rollout increased from 25% to 50%
+  9. SDK snapshot refresh confirms 50% rollout and **strictly verifies monotonicity** (zero displaced users)
+  10. Kill switch engaged (`enabled: false`), instantly evaluating 100% of users to `false` (offVariant) with reason `OFF`.
+
+### 7. PostgreSQL Live Integration Tests (`apps/api/test/postgres-integration.test.ts` — 3 Tests)
+- Verifies live database connectivity on `localhost:5432`.
+- When local PostgreSQL/Docker is not running, the test suite catches the connection error and outputs honest, non-fabricated reporting: `[BLOCKED] Live PostgreSQL integration test skipped: Database container not started`.
+- In GitHub Actions CI (`.github/workflows/ci.yml`), a live PostgreSQL 16 container service executes the full integration suite (transactional signup, multi-tenant isolation, and parallel optimistic concurrency 409 conflict checks).

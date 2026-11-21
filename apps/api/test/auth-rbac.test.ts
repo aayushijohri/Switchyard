@@ -9,7 +9,8 @@ import {
 } from '../src/modules/auth/tokens.js';
 import { requireRole } from '../src/lib/rbac.js';
 import { sanitizeAuditData } from '../src/modules/audit/audit.service.js';
-import { ForbiddenError, UnauthenticatedError } from '../src/lib/errors.js';
+import { ForbiddenError, UnauthenticatedError, RateLimitedError } from '../src/lib/errors.js';
+import { createRateLimiter } from '../src/lib/rateLimiter.js';
 
 describe('Auth Tokens & Cryptography (tokens.ts)', () => {
   it('Signs and verifies 15-minute access JWT with sub, org, and role', () => {
@@ -106,5 +107,34 @@ describe('Audit Log Security Sanitization (audit.service.ts)', () => {
     expect(sanitized.apiKey).toBe('[REDACTED]');
     expect(sanitized.nested.secret).toBe('[REDACTED]');
     expect(sanitized.nested.visibleValue).toBe(42);
+  });
+});
+
+describe('Rate Limiting (rateLimiter.ts)', () => {
+  it('Blocks after configured maximum requests and sets Retry-After header', () => {
+    const limiter = createRateLimiter({ windowMs: 60000, max: 3 });
+
+    const req: any = { ip: '192.168.1.100', headers: { 'x-test-rate-limit': 'true' } };
+    let headers: Record<string, string> = {};
+    const res: any = {
+      setHeader: (k: string, v: string) => {
+        headers[k] = v;
+      },
+    };
+
+    let nextCount = 0;
+    const next = () => {
+      nextCount++;
+    };
+
+    // Requests 1, 2, 3 should pass
+    limiter(req, res, next);
+    limiter(req, res, next);
+    limiter(req, res, next);
+    expect(nextCount).toBe(3);
+
+    // Request 4 must throw RateLimitedError
+    expect(() => limiter(req, res, next)).toThrow(RateLimitedError);
+    expect(headers['Retry-After']).toBeDefined();
   });
 });

@@ -223,4 +223,33 @@ Restoring a previous configuration revision (e.g. rolling back from v12 to v9) *
 | **Malformed Snapshot Received** | Zod schema validation fails; payload rejected. | Previous valid snapshot is preserved. |
 | **Postgres Outage at Server** | API detects DB error; checks in-process cache; serves stale snapshot with `X-Switchyard-Stale: true`. | SDK refreshes successfully from stale server snapshot. |
 
-**The Golden Principle**: An outage in Switchyard must only result in "flags stop changing"—it must **never take down the host customer application**.
+---
+
+## 11. Authentication Security, Rate Limiting & Token Rotation
+
+### Refresh Token Rotation with Family Reuse Detection
+- **Mechanism**: Every refresh request revokes the previous refresh token and generates a new token pair within the token family.
+- **Reuse Detection**: If a previously consumed or revoked refresh token is presented again (indicating token theft or replay), the entire token family is immediately invalidated, forcing re-authentication.
+- **Storage**: Plaintext refresh tokens are never stored in the database; only cryptographic SHA-256 hashes are persisted. Tokens are transmitted exclusively in `Secure`, `HttpOnly`, `SameSite=Lax` cookies.
+
+### Authentication Rate Limiting
+- **Protection**: Brute-force and credential-stuffing protection on `/api/v1/auth/signup` and `/api/v1/auth/login`.
+- **Implementation**: In-memory token bucket limiter (`apps/api/src/lib/rateLimiter.ts`) enforcing a strict limit of 10 requests per 15 minutes per IP address.
+- **Headers & Response**: Excess requests receive `429 Too Many Requests` with a standard `Retry-After: <seconds>` response header and JSON error payload conforming to the Switchyard API error format.
+
+---
+
+## 12. Verified 10-Step Lifecycle Test
+
+The entire system is continuously verified through an automated end-to-end integration test (`apps/api/test/end-to-end-workflow.test.ts`) that executes:
+1. **Signup**: Transactionally creates User, Organization, and Owner membership.
+2. **Flag Creation**: Defines a new boolean flag (`new-checkout`) with `true`/`false` variants.
+3. **Environment Configuration**: Configures production targeting rules.
+4. **25% Rollout**: Sets deterministic percentage rollout using basis points (`2500` and `7500`).
+5. **Server Key Generation**: Generates high-entropy `sy_srv_...` key, persists its SHA-256 hash.
+6. **SDK Initialization**: Instantiates `SwitchyardClient` and waits for snapshot readiness.
+7. **Local Evaluation**: Evaluates 1,000 unique user keys; confirms statistical allocation (~25%) and stable assignments.
+8. **Rollout Increase to 50%**: Updates production rollout configuration to 5,000 basis points.
+9. **Monotonicity Verification**: Refreshes SDK snapshot and verifies that 100% of users who evaluated to `true` at 25% **still evaluate to `true` at 50%**.
+10. **Kill Switch (Instant Off)**: Toggles `enabled: false`; verifies that 100% of user evaluations immediately return `false` (offVariant) with reason `OFF`.
+
