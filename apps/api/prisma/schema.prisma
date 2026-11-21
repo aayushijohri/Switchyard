@@ -1,0 +1,215 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String        @id @default(uuid()) @db.Uuid
+  email        String        @unique
+  passwordHash String        @map("password_hash")
+  name         String
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  memberships  Membership[]
+  refreshTokens RefreshToken[]
+  createdFlags Flag[]
+  createdApiKeys ApiKey[]
+
+  @@map("users")
+}
+
+model Organization {
+  id        String       @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String       @unique
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  memberships Membership[]
+  projects    Project[]
+  auditLogs   AuditLog[]
+
+  @@map("organizations")
+}
+
+model Membership {
+  id        String       @id @default(uuid()) @db.Uuid
+  userId    String       @map("user_id") @db.Uuid
+  orgId     String       @map("org_id") @db.Uuid
+  role      String       // owner, editor, viewer
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, orgId])
+  @@index([orgId])
+  @@map("memberships")
+}
+
+model RefreshToken {
+  id        String       @id @default(uuid()) @db.Uuid
+  userId    String       @map("user_id") @db.Uuid
+  tokenHash String       @unique @map("token_hash")
+  familyId  String       @map("family_id") @db.Uuid
+  expiresAt DateTime     @map("expires_at") @db.Timestamptz
+  revokedAt DateTime?    @map("revoked_at") @db.Timestamptz
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model Project {
+  id         String        @id @default(uuid()) @db.Uuid
+  orgId      String        @map("org_id") @db.Uuid
+  key        String
+  name       String
+  archivedAt DateTime?     @map("archived_at") @db.Timestamptz
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Restrict)
+  environments Environment[]
+  flags        Flag[]
+
+  @@unique([orgId, key])
+  @@map("projects")
+}
+
+model Environment {
+  id              String                  @id @default(uuid()) @db.Uuid
+  projectId       String                  @map("project_id") @db.Uuid
+  key             String
+  name            String
+  color           String
+  snapshotVersion BigInt                  @default(1) @map("snapshot_version")
+  createdAt       DateTime                @default(now()) @map("created_at") @db.Timestamptz
+
+  project          Project                 @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  configs          FlagEnvironmentConfig[]
+  apiKeys          ApiKey[]
+  evaluationCounts EvaluationCount[]
+
+  @@unique([projectId, key])
+  @@map("environments")
+}
+
+model Flag {
+  id          String                  @id @default(uuid()) @db.Uuid
+  projectId   String                  @map("project_id") @db.Uuid
+  key         String
+  name        String
+  description String?
+  kind        String                  // boolean, string, number, json
+  variants    Json
+  salt        String
+  tags        String[]                @default([])
+  archivedAt  DateTime?               @map("archived_at") @db.Timestamptz
+  createdBy   String                  @map("created_by") @db.Uuid
+  createdAt   DateTime                @default(now()) @map("created_at") @db.Timestamptz
+
+  project          Project                 @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  creator          User                    @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  configs          FlagEnvironmentConfig[]
+  evaluationCounts EvaluationCount[]
+
+  @@unique([projectId, key])
+  @@map("flags")
+}
+
+model FlagEnvironmentConfig {
+  id            String               @id @default(uuid()) @db.Uuid
+  flagId        String               @map("flag_id") @db.Uuid
+  environmentId String               @map("environment_id") @db.Uuid
+  enabled       Boolean              @default(false)
+  config        Json
+  version       Int                  @default(1)
+  updatedBy     String?              @map("updated_by") @db.Uuid
+  updatedAt     DateTime             @default(now()) @updatedAt @map("updated_at") @db.Timestamptz
+
+  flag        Flag                  @relation(fields: [flagId], references: [id], onDelete: Cascade)
+  environment Environment           @relation(fields: [environmentId], references: [id], onDelete: Restrict)
+  revisions   FlagConfigRevision[]
+
+  @@unique([flagId, environmentId])
+  @@index([environmentId])
+  @@map("flag_environment_configs")
+}
+
+model FlagConfigRevision {
+  id              String                @id @default(uuid()) @db.Uuid
+  flagEnvConfigId String                @map("flag_env_config_id") @db.Uuid
+  version         Int
+  snapshot        Json
+  actorId         String?               @map("actor_id") @db.Uuid
+  comment         String?
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz
+
+  flagEnvConfig FlagEnvironmentConfig @relation(fields: [flagEnvConfigId], references: [id], onDelete: Cascade)
+
+  @@unique([flagEnvConfigId, version])
+  @@map("flag_config_revisions")
+}
+
+model ApiKey {
+  id            String       @id @default(uuid()) @db.Uuid
+  environmentId String       @map("environment_id") @db.Uuid
+  type          String       // server, client
+  name          String
+  prefix        String
+  keyHash       String       @unique @map("key_hash")
+  lastUsedAt    DateTime?    @map("last_used_at") @db.Timestamptz
+  revokedAt     DateTime?    @map("revoked_at") @db.Timestamptz
+  createdBy     String       @map("created_by") @db.Uuid
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  environment Environment @relation(fields: [environmentId], references: [id], onDelete: Restrict)
+  creator     User        @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([environmentId])
+  @@map("api_keys")
+}
+
+model AuditLog {
+  id            BigInt       @id @default(autoincrement())
+  orgId         String       @map("org_id") @db.Uuid
+  projectId     String?      @map("project_id") @db.Uuid
+  environmentId String?      @map("environment_id") @db.Uuid
+  actorUserId   String?      @map("actor_user_id") @db.Uuid
+  action        String
+  entityType    String       @map("entity_type")
+  entityId      String       @map("entity_id")
+  before        Json?
+  after         Json?
+  comment       String?
+  requestId     String?      @map("request_id")
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Restrict)
+
+  @@index([orgId, createdAt(sort: Desc)])
+  @@index([projectId, createdAt(sort: Desc)])
+  @@index([entityType, entityId, createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+model EvaluationCount {
+  flagId        String       @map("flag_id") @db.Uuid
+  environmentId String       @map("environment_id") @db.Uuid
+  variantKey    String       @map("variant_key")
+  hourBucket    DateTime     @map("hour_bucket") @db.Timestamptz
+  count         BigInt       @default(1)
+
+  flag        Flag        @relation(fields: [flagId], references: [id], onDelete: Cascade)
+  environment Environment @relation(fields: [environmentId], references: [id], onDelete: Restrict)
+
+  @@id([flagId, environmentId, variantKey, hourBucket])
+  @@index([flagId, environmentId, hourBucket(sort: Desc)])
+  @@map("evaluation_counts")
+}
