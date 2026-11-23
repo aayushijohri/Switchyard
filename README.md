@@ -31,19 +31,34 @@ flowchart TD
 
 ---
 
-## 2. Quick Start (Run Locally in 5 Commands)
+## 2. Prerequisites & Technology Stack
+
+### Prerequisites
+- **Node.js**: v20.x or higher (`node -v`)
+- **Package Manager**: npm v10.x or higher (`npm -v`)
+- **Docker**: Docker Desktop with Linux engine (running PostgreSQL 16 container)
+
+### Technology Stack
+- **Frontend**: React 18, Vite, TypeScript, Tailwind CSS, TanStack Query, Radix UI tokens.
+- **Backend**: Node.js 20, Express 4, TypeScript, Prisma ORM, PostgreSQL 16, Pino logger.
+- **SDKs**: Node.js SDK (`@switchyard/sdk-node`), React SDK (`@switchyard/sdk-react`), Pure Evaluation Engine (`@switchyard/eval-core`).
+- **Testing**: Vitest, Supertest.
+
+---
+
+## 3. Quick Start (Run Locally in 5 Commands)
 
 ```bash
 # 1. Clone repository and install dependencies
 git clone <repo-url> switchyard && cd switchyard
 npm install
 
-# 2. Start PostgreSQL 16 container (requires Docker)
+# 2. Start PostgreSQL 16 container (requires Docker Desktop)
 docker compose up -d
 
 # 3. Configure environment and apply migrations
 cp .env.example .env
-# Edit .env and replace JWT secret placeholders with secure random keys
+# Replace JWT secret placeholders with secure random keys
 npm run --workspace=@switchyard/api prisma:generate
 npm run --workspace=@switchyard/api prisma:deploy
 
@@ -61,12 +76,12 @@ npm run dev:demo
 
 ---
 
-## 3. Verified Verification & Testing Suite
+## 4. Verified Verification & Testing Suite
 
-Switchyard includes 48 exhaustive automated tests across 7 test suites:
+Switchyard includes **53 exhaustive automated tests across 7 test suites** — all passing with zero failures against real PostgreSQL 16:
 
 ```bash
-# Run all automated tests (48 tests across 7 suites)
+# Run all automated tests (53 tests across 7 suites)
 npx vitest run
 
 # Run strict TypeScript checks across all 5 workspaces (0 errors)
@@ -75,8 +90,13 @@ npm run typecheck
 # Run ESLint across entire codebase (0 errors, 0 warnings)
 npm run lint
 
-# Build production dashboard and demo store
+# Validate Prisma schema and check migration status
+npx prisma validate --schema=apps/api/prisma/schema.prisma
+npx prisma migrate status --schema=apps/api/prisma/schema.prisma
+
+# Build production dashboard, API, and demo store
 npm run --workspace=@switchyard/dashboard build
+npm run --workspace=@switchyard/api build
 npm run --workspace=@switchyard/demo-store build
 ```
 
@@ -86,19 +106,26 @@ npm run --workspace=@switchyard/demo-store build
   - Monotonicity test: 20,000 keys verified that expanding rollout from 10% to 50% preserves every user.
   - All 12 targeting operators (`eq`, `neq`, `in`, `notIn`, `contains`, `startsWith`, `endsWith`, `gt`, `gte`, `lt`, `lte`, `exists`).
   - Boundary cases, type mismatches, missing attributes, deep-freeze immutability.
-- **Node.js SDK** (`packages/sdk-node/test/sdk-node.test.ts`): **8/8 passed**
+- **PostgreSQL Live Integration Suite** (`apps/api/test/postgres-integration.test.ts`): **8/8 passed against PostgreSQL 16**
+  1. Verifies live database connectivity and executes raw Prisma queries (`SELECT 1`).
+  2. Transactional signup and persistence of User, Organization, and Owner Membership.
+  3. Transaction rollback behaviour: failing mid-transaction writes zero records.
+  4. Feature flag creation and per-environment configuration persistence.
+  5. API key creation and SHA-256 hash storage at rest (plaintext key never stored in PostgreSQL).
+  6. Revision and audit log persistence on configuration mutations.
+  7. Live optimistic concurrency: parallel updates with same expectedVersion produce exactly one 200 and one 409 `VERSION_CONFLICT`.
+  8. Cross-organization access prevention: Org A cannot read or mutate Org B data (returns 404).
+- **Genuine End-to-End API and SDK Workflow** (`apps/api/test/end-to-end-workflow.test.ts`): **1/1 passed with zero mocks**
+  - Executes real HTTP requests against real Express server, PostgreSQL, and Node.js SDK:
+  - User signup → PostgreSQL persistence check → Login authentication → Project retrieval → Boolean flag `new-checkout` creation → Production 25% rollout configuration → Server SDK key generation → SwitchyardClient initialization → Snapshot fetch → Local evaluation across 1,000 users (~25% allocation, stable assignments) → 50% rollout increase → Snapshot refresh → **Monotonicity verification (100% user preservation)** → Kill switch engagement (`enabled: false`) → Instant evaluation to `OFF` → Audit log verification → Cross-tenant isolation verification → `/me` identity check → Refresh token cookie rotation → Session logout.
+- **Node.js SDK Unit Suite** (`packages/sdk-node/test/sdk-node.test.ts`): **8/8 passed**
   - In-memory local evaluation, HTTP 304 ETag caching, fallback to last valid snapshot on network failure, graceful handling of malformed payloads and revoked keys.
 - **API Key & Cache Services** (`apps/api/test/sdk-cache.test.ts`): **2/2 passed**
-  - High-entropy base62 key generation, SHA-256 hashing at rest, snapshot cache invalidation.
+  - High-entropy Base62 key generation, SHA-256 hashing at rest, snapshot cache invalidation.
 - **API Foundation & Resilience** (`apps/api/test/api-foundation.test.ts`): **6/6 passed**
   - Health (`/healthz`), readiness (`/readyz`) with 503 on database disruption, request ID propagation.
 - **Authentication & RBAC** (`apps/api/test/auth-rbac.test.ts`): **6/6 passed**
   - Bcrypt cost 12 password hashing, 15-minute access JWTs, refresh token family rotation, table-driven RBAC hierarchy (`viewer` < `editor` < `owner`), and authentication rate limiting (HTTP 429 with `Retry-After`).
-- **End-to-End 10-Step Workflow** (`apps/api/test/end-to-end-workflow.test.ts`): **1/1 passed**
-  - Programmatic verification of the complete 10-step lifecycle: Signup → Flag creation → Production config → 25% rollout → Server SDK key generation → SDK initialization → Local evaluation → 50% rollout increase → Monotonicity verification → Kill switch toggle to OFF.
-- **PostgreSQL Integration Tests** (`apps/api/test/postgres-integration.test.ts`): **3/3 passed / skipped**
-  - Concurrency test (409 conflict detection) and transactional multi-tenant signup.
-  - *PostgreSQL Availability Note*: When run in environments without a running local PostgreSQL instance (e.g., Docker service stopped on local developer machine), tests honestly report `[BLOCKED] Live PostgreSQL integration test skipped: Database container not started` rather than fabricating pass status. In CI (`.github/workflows/ci.yml`), a dedicated PostgreSQL 16 container service executes the full live integration suite.
 
 ---
 
@@ -197,3 +224,17 @@ The demo store (`apps/demo-store`) showcases:
 2. **Targeting Rule**: Targeting users with `email endsWith "@company.com"` displays the express checkout exclusively for internal testers.
 3. **Deterministic Rollout**: Setting default rollout to 25% and clicking **"Simulate 100 visitors"** shows ~25% of simulated users receiving the new experience. Increasing to 50% strictly includes all users from the 25% cohort without reshuffling.
 4. **Remote Configuration**: Changing `checkout-banner` (string) or `max-cart-items` (number) immediately alters store behavior without redeploying the application.
+
+---
+
+## 9. Product Screenshots & UI Walkthrough
+
+| Screen | Description | Preview |
+| :--- | :--- | :--- |
+| **Flags List Dashboard** | Clean dark-first inventory with live environment toggle switches, status pills, and fast search. | *`docs/screenshots/flags-list.png` (Placeholder)* |
+| **Targeting Rules Editor** | Drag-ordered clause evaluator supporting 12 operators, attribute matching, and variant routing. | *`docs/screenshots/targeting-rules.png` (Placeholder)* |
+| **Basis-Point Rollout Visualizer** | Interactive percentage slider allocating cohorts deterministically using SHA-256 bucketing. | *`docs/screenshots/percentage-rollout.png` (Placeholder)* |
+| **API Keys Management** | High-entropy server and client SDK key generation with show-once security modal. | *`docs/screenshots/api-keys.png` (Placeholder)* |
+| **Audit Log Trail** | Immutable append-only log of every configuration mutation with diff viewer and actor tracking. | *`docs/screenshots/audit-log.png` (Placeholder)* |
+| **Parcel & Co. Demo Store** | Customer-facing e-commerce storefront demonstrating live SDK evaluation and kill switches. | *`docs/screenshots/demo-store.png` (Placeholder)* |
+

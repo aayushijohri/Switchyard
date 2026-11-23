@@ -1,10 +1,12 @@
 import express, { Express, Request, Response, NextFunction } from 'express';
 import helmet from 'helmet';
+import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
+import { getConfig } from './lib/config.js';
 import { requestIdMiddleware } from './lib/requestId.js';
 import { errorHandler } from './lib/errorHandler.js';
 import { logger } from './lib/logger.js';
@@ -31,6 +33,23 @@ export function createApp(): Express {
     helmet({
       contentSecurityPolicy: false, // Allows flexible dashboard assets
       crossOriginResourcePolicy: { policy: 'cross-origin' },
+    })
+  );
+
+  // CORS Configuration
+  const config = getConfig();
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        // Allow requests with no origin (e.g. mobile apps, curl, server-to-server SDK)
+        if (!origin) return callback(null, true);
+        const allowed = [config.APP_ORIGIN, 'http://localhost:5173', 'http://127.0.0.1:5173'];
+        if (allowed.includes(origin) || origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
+      credentials: true,
     })
   );
 

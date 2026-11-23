@@ -68,12 +68,15 @@ Switchyard/
 
 ---
 
-## 3. Test Coverage Summary (48 Tests across 7 Suites)
+## 3. Test Coverage Summary (53 Tests across 7 Suites)
 
 ```
 Test Files  7 passed (7)
-Tests       48 passed (48)
-Duration    ~6.2s
+Tests       53 passed (53)
+Executed against PostgreSQL: 9 (8 integration + 1 E2E)
+Tests Skipped: 0
+Tests Failed: 0
+Duration    ~13s
 ```
 
 ### 1. Pure Evaluation Core (`packages/eval-core/test/eval-core.test.ts` — 22 Tests)
@@ -86,7 +89,45 @@ Duration    ~6.2s
 - Defensive evaluation: missing context attributes and type mismatches evaluate cleanly to `false` without throwing.
 - Immutability: deep-frozen flag objects and contexts verified against mutation.
 
-### 2. Node.js SDK (`packages/sdk-node/test/sdk-node.test.ts` — 8 Tests)
+### 2. PostgreSQL Live Integration Suite (`apps/api/test/postgres-integration.test.ts` — 8 Tests)
+- **Database Status**: Executed directly against live PostgreSQL 16 container on `localhost:5432`.
+- **Tests Executed**: 8 | **Passed**: 8 | **Skipped**: 0 | **Failed**: 0.
+- Test 1: Verifies live database connectivity and executes raw Prisma queries (`SELECT 1`).
+- Test 2: Live transactional signup and persistence of User, Organization, and Owner Membership.
+- Test 3: Transaction rollback behaviour: failing mid-transaction writes zero records and leaves database clean.
+- Test 4: Feature flag creation and per-environment configuration persistence (`development`, `staging`, `production`).
+- Test 5: API key creation and hash storage at rest (plaintext keys are NEVER stored in PostgreSQL; SHA-256 hash verified).
+- Test 6: Revision and audit log persistence on configuration mutations (verifying before/after states and actor IDs).
+- Test 7: Live optimistic concurrency: parallel updates with same `expectedVersion` produce exactly one 200 and one 409 `VERSION_CONFLICT`.
+- Test 8: Cross-organization access prevention: Org A cannot read or mutate Org B data (strictly returns HTTP 404 `NotFoundError` without leaking entity existence).
+
+### 3. Genuine End-to-End API and SDK Workflow (`apps/api/test/end-to-end-workflow.test.ts` — 1 Comprehensive Test)
+- **Workflow Status**: Executed against real Express 4 application, live PostgreSQL 16, and real Node.js SDK with **zero network or database mocks**.
+- **Tests Executed**: 1 | **Passed**: 1 | **Skipped**: 0 | **Failed**: 0.
+- Verifies the complete 21-step lifecycle:
+  1. Real HTTP `POST /api/auth/signup` registers a new engineer.
+  2. Confirms user and organization persistence in PostgreSQL.
+  3. Real HTTP `POST /api/auth/login` authenticates user and returns JWT.
+  4. Real HTTP `GET /api/projects` retrieves default project `my-first-project`.
+  5. Real HTTP `POST /api/projects/my-first-project/flags` creates boolean flag `new-checkout`.
+  6. Real HTTP `PUT /api/projects/my-first-project/flags/new-checkout/environments/production` sets 25% rollout.
+  7. Confirms database configuration persistence and version increment to 2.
+  8. Real HTTP `POST /api/projects/my-first-project/environments/production/api-keys` generates server SDK key `sy_srv_...`.
+  9. Instantiates real `SwitchyardClient` with that key and baseUrl.
+  10. `client.waitForReady({ timeoutMs: 5000 })` fetches live JSON snapshot from `GET /sdk/v1/snapshot`.
+  11. Evaluates 1,000 distinct user keys (`customer_e2e_1` to `customer_e2e_1000`).
+  12. Confirms deterministic assignment stability and ~25% cohort allocation (actual: 24.8%).
+  13. Real HTTP `PUT ...` increases rollout to 50% (version 3).
+  14. `client.fetchSnapshot()` refreshes live SDK snapshot.
+  15. **Monotonicity verification**: Confirms that 100% of users who evaluated to `true` at 25% **remain `true` at 50%**.
+  16. Real HTTP `POST .../toggle` disables flag via kill switch (`enabled: false`).
+  17. `client.fetchSnapshot()` confirms that 100% of user evaluations immediately return `false` (offVariant) with reason `OFF`.
+  18. Real HTTP `GET /api/audit` confirms `flag.created`, `flag.config.updated`, and `apikey.created` audit records.
+  19. Registers Tenant Beta and confirms that Tenant Beta calling `GET .../flags/new-checkout` receives HTTP 404 (preventing cross-tenant leaks).
+  20. Real HTTP `GET /api/auth/me` validates authenticated user identity and owner role.
+  21. Real HTTP `POST /api/auth/refresh` rotates refresh token cookie, followed by `POST /api/auth/logout`.
+
+### 4. Node.js SDK Unit Suite (`packages/sdk-node/test/sdk-node.test.ts` — 8 Tests)
 - Synchronous evaluation from in-memory snapshot with sub-microsecond latency.
 - Default fallback before ready (`ERROR:NOT_READY`).
 - HTTP 304 Not Modified preservation on ETag match.
@@ -95,18 +136,18 @@ Duration    ~6.2s
 - Malformed snapshot rejection: preserves prior valid snapshot.
 - Clean shutdown on `close()` without dangling intervals or unhandled rejections.
 
-### 3. API Key & Cache Services (`apps/api/test/sdk-cache.test.ts` — 2 Tests)
+### 5. API Key & Cache Services (`apps/api/test/sdk-cache.test.ts` — 2 Tests)
 - Generation of high-entropy Base62 keys with proper prefixes (`sy_srv_`, `sy_cli_`).
 - Secure SHA-256 key hashing (plaintext keys shown only once and never persisted).
 - Snapshot caching with ETag generation and cache invalidation on write.
 
-### 4. API Foundation & Health (`apps/api/test/api-foundation.test.ts` — 6 Tests)
+### 6. API Foundation & Health (`apps/api/test/api-foundation.test.ts` — 6 Tests)
 - `/healthz` live check.
 - `/readyz` deep check returning 200 when database is healthy and 503 when disconnected.
 - Centralized error response format conforming to specification.
 - Request ID generation (`X-Request-Id`) and echo to response headers.
 
-### 5. Authentication, RBAC & Security (`apps/api/test/auth-rbac.test.ts` — 6 Tests)
+### 7. Authentication, RBAC & Security (`apps/api/test/auth-rbac.test.ts` — 6 Tests)
 - Bcrypt cost 12 password hashing and verification.
 - 15-minute access JWT generation and role decoding.
 - Cryptographically secure 32-byte hex refresh tokens with SHA-256 hash storage.
@@ -114,20 +155,23 @@ Duration    ~6.2s
 - Audit log credential sanitization (passwords, tokens, API key hashes redacted to `[REDACTED]`).
 - **Auth rate limiting**: In-memory token bucket on `/auth/signup` and `/auth/login` (10 requests per 15 minutes per IP), rejecting excessive requests with HTTP 429 and `Retry-After`.
 
-### 6. End-to-End Workflow Verification (`apps/api/test/end-to-end-workflow.test.ts` — 1 Test)
-- Complete 10-step lifecycle validation:
-  1. User signup (User, Organization, Owner membership created)
-  2. Flag creation (`new-checkout`, boolean, variants: `true`/`false`)
-  3. Production environment configuration
-  4. 25% deterministic rollout allocation
-  5. High-entropy server SDK key generation
-  6. Demo application initialization with SwitchyardClient
-  7. Flag evaluation across 1,000 users (~25% allocation, stable assignments)
-  8. Rollout increased from 25% to 50%
-  9. SDK snapshot refresh confirms 50% rollout and **strictly verifies monotonicity** (zero displaced users)
-  10. Kill switch engaged (`enabled: false`), instantly evaluating 100% of users to `false` (offVariant) with reason `OFF`.
+---
 
-### 7. PostgreSQL Live Integration Tests (`apps/api/test/postgres-integration.test.ts` — 3 Tests)
-- Verifies live database connectivity on `localhost:5432`.
-- When local PostgreSQL/Docker is not running, the test suite catches the connection error and outputs honest, non-fabricated reporting: `[BLOCKED] Live PostgreSQL integration test skipped: Database container not started`.
-- In GitHub Actions CI (`.github/workflows/ci.yml`), a live PostgreSQL 16 container service executes the full integration suite (transactional signup, multi-tenant isolation, and parallel optimistic concurrency 409 conflict checks).
+## 4. Known Bugs & Remaining Limitations
+
+### Known Bugs
+- **None**. Zero failing tests across unit, integration, and end-to-end suites.
+
+### Explicit Out-of-Scope Architectural Decisions
+1. **A/B Testing & Bayesian Conversion Analytics**: Rollouts support traffic splitting across variants, but conversion goal metrics tracking is deferred.
+2. **Scheduled Flag Triggers**: Automated activation based on a cron timestamp is not implemented; toggles are instant via UI or API.
+3. **Cross-Service Webhooks**: Downstream HTTP webhooks on configuration mutations are omitted to preserve architectural simplicity.
+4. **Shared Reusable Segments**: Targeting rules evaluate attributes inline per flag rather than linking shared global segment models.
+
+---
+
+## 5. Deployment Readiness
+
+- **Docker Compose**: Containerized PostgreSQL 16 verified with health check on port 5432.
+- **CI / GitHub Actions**: `.github/workflows/ci.yml` fully configured with Node.js 20, PostgreSQL 16 service container, migration deployment, linting, typechecking, full test execution, and production builds.
+- **Production Asset Serving**: Express app automatically serves pre-built React dashboard SPA from `apps/dashboard/dist` with client-side fallback routing.

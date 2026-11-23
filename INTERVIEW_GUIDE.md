@@ -239,17 +239,51 @@ Restoring a previous configuration revision (e.g. rolling back from v12 to v9) *
 
 ---
 
-## 12. Verified 10-Step Lifecycle Test
+## 12. Verified 21-Step Genuine Integration Workflow
 
-The entire system is continuously verified through an automated end-to-end integration test (`apps/api/test/end-to-end-workflow.test.ts`) that executes:
-1. **Signup**: Transactionally creates User, Organization, and Owner membership.
-2. **Flag Creation**: Defines a new boolean flag (`new-checkout`) with `true`/`false` variants.
-3. **Environment Configuration**: Configures production targeting rules.
-4. **25% Rollout**: Sets deterministic percentage rollout using basis points (`2500` and `7500`).
-5. **Server Key Generation**: Generates high-entropy `sy_srv_...` key, persists its SHA-256 hash.
-6. **SDK Initialization**: Instantiates `SwitchyardClient` and waits for snapshot readiness.
-7. **Local Evaluation**: Evaluates 1,000 unique user keys; confirms statistical allocation (~25%) and stable assignments.
-8. **Rollout Increase to 50%**: Updates production rollout configuration to 5,000 basis points.
-9. **Monotonicity Verification**: Refreshes SDK snapshot and verifies that 100% of users who evaluated to `true` at 25% **still evaluate to `true` at 50%**.
-10. **Kill Switch (Instant Off)**: Toggles `enabled: false`; verifies that 100% of user evaluations immediately return `false` (offVariant) with reason `OFF`.
+The entire system is continuously verified through an automated end-to-end integration test (`apps/api/test/end-to-end-workflow.test.ts`) that executes against the live Express server and real PostgreSQL 16 database with zero network or database mocks:
+1. **Signup**: Transactionally creates User, Organization, and Owner membership via real HTTP `POST /api/auth/signup`.
+2. **PostgreSQL Persistence**: Queries database directly with Prisma to confirm User and Organization records exist.
+3. **Login Authentication**: Authenticates via `POST /api/auth/login` and receives 15-minute JWT access token.
+4. **Project Access**: Queries `GET /api/projects` and retrieves default project `my-first-project`.
+5. **Flag Creation**: Defines a new boolean flag (`new-checkout`) with `true`/`false` variants.
+6. **Environment Configuration**: Configures production targeting rules.
+7. **25% Rollout**: Sets deterministic percentage rollout using basis points (`2500` and `7500`).
+8. **Server Key Generation**: Generates high-entropy `sy_srv_...` key, persists its SHA-256 hash.
+9. **SDK Initialization**: Instantiates `SwitchyardClient` with that key and connects to real Express API.
+10. **Snapshot Synchronization**: `client.waitForReady()` fetches live JSON snapshot from `GET /sdk/v1/snapshot`.
+11. **Local Evaluation**: Evaluates 1,000 unique user keys; confirms statistical allocation (~25%) and stable assignments.
+12. **Assignment Stability**: Re-evaluates 100 users to prove 100% stable assignments without flicker.
+13. **Rollout Increase to 50%**: Updates production rollout configuration to 5,000 basis points via real API.
+14. **SDK Snapshot Refresh**: `client.fetchSnapshot()` retrieves updated version 3 configuration.
+15. **Monotonicity Verification**: Refreshes SDK snapshot and verifies that 100% of users who evaluated to `true` at 25% **still evaluate to `true` at 50%** (zero displaced users).
+16. **Kill Switch (Instant Off)**: Toggles `enabled: false` via `POST .../toggle`.
+17. **Kill Switch Verification**: `client.fetchSnapshot()` verifies that 100% of user evaluations immediately return `false` (offVariant) with reason `OFF`.
+18. **Audit Log Verification**: Queries `GET /api/audit` and verifies `flag.created`, `flag.config.updated`, and `apikey.created` audit records.
+19. **Tenant Isolation**: Registers Tenant Beta and confirms that attempting to read Tenant Alpha's flag returns HTTP 404 `NotFoundError` (preventing entity existence leakage).
+20. **Session Identity**: Verifies `GET /api/auth/me` returns authenticated user identity and role.
+21. **Token Rotation & Logout**: Verifies `POST /api/auth/refresh` rotates the refresh cookie and `POST /api/auth/logout` cleans up the session.
+
+---
+
+## 13. The 5 Core Source Files Every Candidate Must Master
+
+When reverse-engineering and discussing Switchyard in technical interviews, focus on these 5 core files:
+
+1. **`packages/eval-core/src/bucket.ts`** *(Deterministic Rollout Mathematics)*:
+   - Demonstrates how `SHA-256(salt + ":" + key)` produces a uniform distribution over 0..9999 basis points.
+   - Explains why the algorithm guarantees monotonic cohort preservation when expanding rollouts from 10% to 50%.
+2. **`packages/eval-core/src/evaluate.ts`** *(Pure Evaluation Engine)*:
+   - Contains the evaluation decision tree: Flag existence -> Kill switch short-circuit -> Ordered rule evaluation -> Fallthrough default.
+   - Shows how missing attributes and type mismatches fail safely without throwing exceptions.
+3. **`packages/sdk-node/src/client.ts`** *(Data Plane Client & Resilience)*:
+   - Implements local evaluation from in-memory snapshots with sub-microsecond latency.
+   - Demonstrates HTTP 304 ETag caching, background polling with exponential backoff and jitter, and graceful fallback to the last valid snapshot during network partitions.
+4. **`apps/api/src/modules/flags/flags.service.ts`** *(Optimistic Concurrency & ACID Mutations)*:
+   - Implements conditional SQL `UPDATE ... WHERE id = $1 AND version = $2` to prevent lost-update anomalies, returning HTTP 409 `VERSION_CONFLICT`.
+   - Links flag updates, revision history snapshots, and audit log entries inside atomic PostgreSQL transactions.
+5. **`apps/api/src/modules/auth/auth.service.ts`** *(Enterprise Authentication & Token Security)*:
+   - Implements transactional tenant signup (User, Organization, Owner Membership, default Project).
+   - Manages cryptographically secure rotating refresh tokens with token family reuse detection and immediate family revocation upon replay attack.
+
 
