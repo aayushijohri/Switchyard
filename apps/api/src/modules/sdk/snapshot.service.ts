@@ -202,7 +202,7 @@ export class SnapshotService {
 
     if (recordAnalytics && analyticsEvents.length > 0 && !isStale) {
       // Best-effort recording of genuine remote evaluation counts (never fails client evaluation)
-      analyticsService.ingestEvents(environmentId, analyticsEvents).catch((err) => {
+      analyticsService.recordRemoteEvaluations(environmentId, analyticsEvents).catch((err) => {
         logger.warn({ err, environmentId }, 'Failed to record remote evaluation analytics');
       });
     }

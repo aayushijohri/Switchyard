@@ -507,4 +507,340 @@ describe('Final Quality Pass — Analytics Security, Guardrails, Approvals, Sche
     expect(retryRow1.executionAttempts).toBe(1);
     expect(retryRow1.lastError).toBe('Transient attempt 1');
   }, 25000);
+
+  it('6 (P1). Guardrail observation-window excludes oversized 60m & sub-hour hourly buckets while accepting contained 15m windows', async () => {
+    const { headers, serverKey } = await setupProjectWithFlags(['window-strict-flag', 'hourly-subhour-flag']);
+
+    // Enable both flags in production
+    await fetch(`${baseUrl}/api/projects/my-first-project/flags/window-strict-flag/environments/production/toggle`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ expectedVersion: 1, enabled: true }),
+    });
+    await fetch(`${baseUrl}/api/projects/my-first-project/flags/hourly-subhour-flag/environments/production/toggle`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ expectedVersion: 1, enabled: true }),
+    });
+
+    // Guardrail 1: 15-min error_rate > 0.05 (minSampleSize=50)
+    const grRes = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        flagKey: 'window-strict-flag',
+        envKey: 'production',
+        name: '15m Window Strict Guard',
+        metricName: 'error_rate',
+        operator: 'gt',
+        threshold: 0.05,
+        minSampleSize: 50,
+        windowMinutes: 15,
+        action: 'pause',
+      }),
+    });
+    expect(grRes.status).toBe(201);
+    const gr = (await grRes.json()) as any;
+
+    const now = Date.now();
+
+    // Case 1: 60-minute window ending now MUST BE EXCLUDED by 15-minute guardrail (even with 500 bad samples!)
+    const wideRes = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'window-strict-flag',
+        metricName: 'error_rate',
+        value: 0.5,
+        sampleSize: 500,
+        idempotencyKey: 'wide-60m-1',
+        windowStart: new Date(now - 60 * 60_000).toISOString(),
+        windowEnd: new Date(now).toISOString(),
+      }),
+    });
+    expect(wideRes.status).toBe(202);
+    const wideBody = (await wideRes.json()) as any;
+    expect(wideBody.guardrailsEvaluated[0].outcome).toBe('NO_DATA');
+    expect(wideBody.guardrailsEvaluated[0].triggered).toBe(false);
+
+    // Case 2: Insufficient eligible 15m samples (20 < 50) MUST NOT trigger
+    // Use an earlier non-overlapping 5m sub-window inside 15m: [now - 14m, now - 9m]
+    const insRes = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'window-strict-flag',
+        metricName: 'error_rate',
+        value: 0.8,
+        sampleSize: 20,
+        idempotencyKey: 'sub-insuff-1',
+        windowStart: new Date(now - 14 * 60_000).toISOString(),
+        windowEnd: new Date(now - 9 * 60_000).toISOString(),
+      }),
+    });
+    // Wait: remove the 60m overlapping sample first or use a second window for contained test?
+    // Notice wide-60m-1 spans [now-60m, now], so inserting inside [now-60m, now] hits overlapping-window 409 unless on clean flag/after cleanup!
+    // Expect 409 from overlap -> clean wide-60m-1 to test clean contained 15m telemetry next!
+    expect(insRes.status).toBe(409);
+
+    await prisma.telemetrySample.deleteMany({ where: { id: wideBody.sampleId } });
+
+    // Now ingest insufficient eligible 15m sample cleanly ([now - 14m, now - 9m], n=20 < min=50)
+    const insClean = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'window-strict-flag',
+        metricName: 'error_rate',
+        value: 0.8,
+        sampleSize: 20,
+        idempotencyKey: 'sub-insuff-clean',
+        windowStart: new Date(now - 14 * 60_000).toISOString(),
+        windowEnd: new Date(now - 9 * 60_000).toISOString(),
+      }),
+    });
+    expect(insClean.status).toBe(202);
+    const insBody = (await insClean.json()) as any;
+    expect(insBody.guardrailsEvaluated[0].outcome).toBe('INSUFFICIENT_DATA');
+    expect(insBody.guardrailsEvaluated[0].triggered).toBe(false);
+
+    // Case 3: Sub-hour (15m) evaluation_error_rate guardrail MUST NOT use coarse hourly evaluation_counts
+    const hrGrRes = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        flagKey: 'hourly-subhour-flag',
+        envKey: 'production',
+        name: '15m Eval Error Guard',
+        metricName: 'evaluation_error_rate',
+        operator: 'gt',
+        threshold: 0.05,
+        minSampleSize: 10,
+        windowMinutes: 15,
+        action: 'pause',
+      }),
+    });
+    expect(hrGrRes.status).toBe(201);
+    const hrGr = (await hrGrRes.json()) as any;
+
+    const batchRes = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        batchId: `subhour-hourly-${randomUUID().slice(0, 8)}`,
+        events: [{ flagKey: 'hourly-subhour-flag', variantKey: '__default__', reasonKind: 'ERROR', count: 100 }],
+      }),
+    });
+    expect(batchRes.status).toBe(202);
+
+    const hrEvalRes = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${hrGr.id}/evaluate`, {
+      method: 'POST',
+      headers,
+    });
+    expect(hrEvalRes.status).toBe(200);
+    const hrEval = (await hrEvalRes.json()) as any;
+    expect(hrEval.outcome).toBe('NO_DATA');
+    expect(hrEval.triggered).toBe(false);
+
+    // Case 4: Fully contained 15m sample (combining [now-14m, now-9m] (20) + [now-9m, now] (40) = 60 >= 50) IS accepted & triggers!
+    const containedRes = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'window-strict-flag',
+        metricName: 'error_rate',
+        value: 0.2,
+        sampleSize: 40,
+        idempotencyKey: 'contained-15m-2',
+        windowStart: new Date(now - 9 * 60_000).toISOString(),
+        windowEnd: new Date(now).toISOString(),
+      }),
+    });
+    expect(containedRes.status).toBe(202);
+    const containedBody = (await containedRes.json()) as any;
+    expect(containedBody.guardrailsEvaluated[0].outcome).toBe('TRIGGERED');
+    expect(containedBody.guardrailsEvaluated[0].triggered).toBe(true);
+    expect(gr.id).toBe(containedBody.guardrailsEvaluated[0].guardrailId);
+  }, 25000);
+
+  it('7 (P1). Closes triggered guardrail re-arm bypass (PATCH enabled=false -> enabled=true rejected) and protects concurrent trigger/update races', async () => {
+    const { signup, headers, serverKey } = await setupProjectWithFlags(['rearm-guard-flag', 'concurrent-guard-flag']);
+
+    for (const key of ['rearm-guard-flag', 'concurrent-guard-flag']) {
+      await fetch(`${baseUrl}/api/projects/my-first-project/flags/${key}/environments/production/toggle`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ expectedVersion: 1, enabled: true }),
+      });
+    }
+
+    const createGr = async (flagKey: string) => {
+      const res = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          flagKey,
+          envKey: 'production',
+          name: `Guard ${flagKey}`,
+          metricName: 'error_rate',
+          operator: 'gt',
+          threshold: 0.05,
+          minSampleSize: 50,
+          windowMinutes: 15,
+          action: 'pause',
+        }),
+      });
+      return (await res.json()) as any;
+    };
+
+    const g1 = await createGr('rearm-guard-flag');
+    const now = Date.now();
+
+    // Trigger g1 via high error_rate telemetry
+    await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'rearm-guard-flag',
+        metricName: 'error_rate',
+        value: 0.3,
+        sampleSize: 100,
+        idempotencyKey: 'trigger-rearm-1',
+        windowStart: new Date(now - 60_000).toISOString(),
+        windowEnd: new Date(now).toISOString(),
+      }),
+    });
+
+    // 1. Triggered -> PATCH enabled:false MUST NOT transition status to paused; must preserve triggered
+    const p1 = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${g1.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ enabled: false, name: 'Renamed While Triggered' }),
+    });
+    expect(p1.status).toBe(200);
+    const p1Json = (await p1.json()) as any;
+    expect(p1Json.status).toBe('triggered');
+    expect(p1Json.enabled).toBe(false);
+    expect(p1Json.name).toBe('Renamed While Triggered');
+
+    // 2. Subsequent PATCH enabled:true MUST STILL be rejected (409 REARM_REQUIRED) -> bypass closed!
+    const p2 = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${g1.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(p2.status).toBe(409);
+
+    // 3. Explicit POST /rearm re-arms guardrail and records guardrail.rearmed audit log
+    const rearmRes = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${g1.id}/rearm`, {
+      method: 'POST',
+      headers,
+    });
+    expect(rearmRes.status).toBe(200);
+    const rearmed = (await rearmRes.json()) as any;
+    expect(rearmed.status).toBe('armed');
+    expect(rearmed.enabled).toBe(true);
+    const rearmAudit = await prisma.auditLog.findFirst({
+      where: { orgId: signup.organization.id, entityId: g1.id, action: 'guardrail.rearmed' },
+    });
+    expect(rearmAudit).not.toBeNull();
+
+    // 4. Concurrent evaluate/trigger + PATCH { enabled: false } cannot leave triggered state corrupted
+    const g2 = await createGr('concurrent-guard-flag');
+    const flagRow = await prisma.flag.findFirstOrThrow({
+      where: { key: 'concurrent-guard-flag', project: { orgId: signup.organization.id } },
+      include: { configs: { where: { environment: { key: 'production' } } } },
+    });
+    await prisma.telemetrySample.create({
+      data: {
+        environmentId: flagRow.configs[0]!.environmentId,
+        flagId: flagRow.id,
+        metricName: 'error_rate',
+        value: 0.4,
+        sampleSize: 100,
+        idempotencyKey: 'concurrent-trigger-sample',
+        windowStart: new Date(now - 60_000),
+        windowEnd: new Date(now),
+      },
+    });
+
+    await Promise.all([
+      fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${g2.id}/evaluate`, { method: 'POST', headers }),
+      fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${g2.id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ threshold: 0.04, enabled: false }),
+      }),
+    ]);
+
+    const g2After = await prisma.rolloutGuardrail.findUniqueOrThrow({ where: { id: g2.id } });
+    // Either trigger happened first (and PATCH preserved triggered + threshold) OR PATCH paused before trigger;
+    // in ALL serializations, triggered guardrails NEVER revert to armed on ordinary PATCH!
+    const retryBypass = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${g2.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ enabled: true }),
+    });
+    if (g2After.status === 'triggered') {
+      expect(retryBypass.status).toBe(409);
+      expect(g2After.enabled).toBe(false);
+    } else {
+      expect(g2After.status).toBe('paused');
+    }
+  }, 25000);
+
+  it('8 & 9 (P2). Schedule records failure audit when target flag disappears + /sdk/v1/events requires batchId', async () => {
+    const { signup, headers, serverKey } = await setupProjectWithFlags(['sched-deleted-flag', 'batch-req-flag']);
+
+    // P2-4: Missing batchId on POST /sdk/v1/events must be rejected with 422
+    const missingBatchRes = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        events: [{ flagKey: 'batch-req-flag', variantKey: 'true', reasonKind: 'FALLTHROUGH', count: 1 }],
+      }),
+    });
+    expect(missingBatchRes.status).toBe(422);
+
+    // P2-3: Schedule target missing audit
+    const schedRes = await fetch(`${baseUrl}/api/projects/my-first-project/schedules`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        flagKey: 'sched-deleted-flag',
+        envKey: 'staging',
+        actionType: 'toggle',
+        proposedEnabled: true,
+        scheduledAt: new Date(Date.now() + 60_000).toISOString(),
+        timezone: 'UTC',
+      }),
+    });
+    expect(schedRes.status).toBe(201);
+    const sched = (await schedRes.json()) as any;
+
+    // Remove the target FlagEnvironmentConfig row (simulating deleted/missing target config while schedule still exists)
+    const flagObj = await prisma.flag.findFirstOrThrow({
+      where: { key: 'sched-deleted-flag', project: { orgId: signup.organization.id } },
+    });
+    await prisma.flagEnvironmentConfig.deleteMany({
+      where: { flagId: flagObj.id, environmentId: sched.environmentId },
+    });
+    await prisma.scheduledChange.update({
+      where: { id: sched.id },
+      data: { scheduledAt: new Date(Date.now() - 1000) },
+    });
+
+    const outcome = await schedulesService.executeOneDueSchedule();
+    expect(outcome).toBe('failed');
+
+    const failedSched = await prisma.scheduledChange.findUniqueOrThrow({ where: { id: sched.id } });
+    expect(failedSched.status).toBe('failed');
+    expect(failedSched.lastError).toContain('no longer exists');
+
+    const failAudit = await prisma.auditLog.findFirst({
+      where: { orgId: signup.organization.id, entityId: sched.id, action: 'flag.schedule.failed' },
+    });
+    expect(failAudit).not.toBeNull();
+    expect((failAudit!.after as any).reason).toBe('TARGET_NOT_FOUND');
+  }, 25000);
 });

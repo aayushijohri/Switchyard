@@ -30,7 +30,7 @@ All checks executed locally against live **PostgreSQL 16** (`localhost:5432`):
 | `npm run typecheck` | **PASS** | All TypeScript packages & apps passed (`tsc --noEmit`) |
 | `npm run build` | **PASS** | `eval-core`, `sdk-node`, `sdk-react`, `api`, `dashboard` (`tsc && vite build`), `demo-store` all built cleanly |
 | `npx prisma validate` & `migrate status` | **PASS** | Schema valid; 3 migrations applied, database up to date |
-| `npx vitest run` | **90 / 90 PASS** | **14 test files, 90 tests passed, 0 failed, 0 skipped** |
+| `npx vitest run` | **93 / 93 PASS** | **14 test files, 93 tests passed, 0 failed, 0 skipped** |
 | `npm run bench` | **PASS** | Schema-validated batches (`eval-core`): `2.65M ops/s` (disabled), `2.60M ops/s` (simple), `1.81M ops/s` (targeting rule), `141.9K ops/s` / `7.05µs` (segment + SHA-256 rollout) |
 | Live Browser Verification (Playwright / Webview) | **PASS** | Verified Landing (desktop `1440`, tablet `768`, mobile `390`, `0` overflow), Signup, Approvals, Schedules timezone/edit/config-update, Guardrails, Segments, Analytics, Lifecycle, page-reload refresh persistence (`200`), mobile drawer, and Demo Store (`0` JS console errors) |
 | `npm audit --omit=dev` | **INFO (3 advisories)** | Existing upstream advisories in `react-router` (v6 SSR paths unused in SPA) and `zod <4.6.6` (breaking major upgrade; API limits JSON payloads to `64kb`) |
@@ -49,7 +49,7 @@ All checks executed locally against live **PostgreSQL 16** (`localhost:5432`):
 - `apps/api/test/phase1-correctness.test.ts`: **4 passed** (live Express + PostgreSQL + Node SDK)
 - `apps/api/test/phase2-security-concurrency.test.ts`: **7 passed** (live Express + PostgreSQL + SDK keys)
 - `apps/api/test/phase4-capabilities.test.ts`: **4 passed** (live Express + PostgreSQL + analytics + guardrails)
-- `apps/api/test/final-hardening.test.ts`: **4 passed** (live Express + PostgreSQL security/math/concurrency/pagination)
+- `apps/api/test/final-hardening.test.ts`: **7 passed** (live Express + PostgreSQL security/math/window containment/re-arm lock/schedule audit/batchId/pagination)
 
 ---
 

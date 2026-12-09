@@ -23,10 +23,9 @@ export const EvaluationEventSchema = z.object({
 export const IngestEventsBatchSchema = z.object({
   batchId: z
     .string()
-    .min(8)
-    .max(128)
-    .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid batchId format')
-    .optional(),
+    .min(8, 'batchId must be at least 8 characters')
+    .max(128, 'batchId must be at most 128 characters')
+    .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid batchId format'),
   events: z.array(EvaluationEventSchema).min(1).max(500),
 });
 
@@ -38,10 +37,30 @@ function truncateToHour(date: Date): Date {
 
 export class AnalyticsService {
   /**
-   * Ingests aggregated privacy-safe evaluation counters into PostgreSQL `evaluation_counts`
-   * with idempotent batch deduplication (`batchId`), strict timestamp validation, and batch limits.
+   * Ingests a mandatory-idempotent server SDK batch (`batchId` required) into `evaluation_counts`.
    */
   public async ingestEvents(
+    environmentId: string,
+    events: Array<z.infer<typeof EvaluationEventSchema>>,
+    batchId: string
+  ): Promise<{ accepted: number; ignored: number; duplicate?: boolean }> {
+    if (!batchId || typeof batchId !== 'string') {
+      throw new ValidationError('batchId is required for idempotent event batch ingestion');
+    }
+    return await this.persistEvaluationEvents(environmentId, events, batchId);
+  }
+
+  /**
+   * Trusted server-internal counter recorder used by `POST /sdk/v1/evaluate` when browser client keys evaluate remotely.
+   */
+  public async recordRemoteEvaluations(
+    environmentId: string,
+    events: Array<z.infer<typeof EvaluationEventSchema>>
+  ): Promise<{ accepted: number; ignored: number }> {
+    return await this.persistEvaluationEvents(environmentId, events);
+  }
+
+  private async persistEvaluationEvents(
     environmentId: string,
     events: Array<z.infer<typeof EvaluationEventSchema>>,
     batchId?: string

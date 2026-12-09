@@ -440,7 +440,7 @@ export class SchedulesService {
         });
 
         if (!env || !configRow) {
-          await tx.scheduledChange.updateMany({
+          const failedUpdate = await tx.scheduledChange.updateMany({
             where: { id: row.id, status: 'pending' },
             data: {
               status: 'failed',
@@ -448,6 +448,23 @@ export class SchedulesService {
               lastError: 'Target flag or environment no longer exists',
             },
           });
+          if (failedUpdate.count > 0) {
+            await auditService.record(tx, {
+              orgId: row.org_id,
+              projectId: row.project_id,
+              environmentId: row.environment_id,
+              actorUserId: row.created_by,
+              action: 'flag.schedule.failed',
+              entityType: 'scheduled_change',
+              entityId: row.id,
+              before: { status: 'pending' },
+              after: {
+                status: 'failed',
+                reason: 'TARGET_NOT_FOUND',
+                lastError: 'Target flag or environment no longer exists',
+              },
+            });
+          }
           return 'failed' as const;
         }
 

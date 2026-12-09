@@ -260,24 +260,39 @@ export class GuardrailsService {
     actorId: string,
     reqId?: string
   ) {
-    const existing = await prisma.rolloutGuardrail.findFirst({
-      where: {
-        id: guardrailId,
-        project: { key: projectKey, orgId, archivedAt: null },
-      },
+    const project = await prisma.project.findUnique({
+      where: { orgId_key: { orgId, key: projectKey } },
     });
-    if (!existing) {
-      throw new NotFoundError('Guardrail not found');
-    }
-
-    if (input.enabled === true && existing.status === 'triggered') {
-      throw new ConflictError(
-        'Triggered guardrails must be explicitly re-armed via the rearm action after verifying rollout health',
-        'REARM_REQUIRED'
-      );
+    if (!project || project.archivedAt !== null) {
+      throw new NotFoundError(`Project '${projectKey}' not found`);
     }
 
     return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM rollout_guardrails WHERE id = ${guardrailId}::uuid FOR UPDATE;`;
+
+      const fresh = await tx.rolloutGuardrail.findUnique({
+        where: { id: guardrailId },
+      });
+      if (!fresh || fresh.projectId !== project.id) {
+        throw new NotFoundError('Guardrail not found');
+      }
+
+      if (fresh.status === 'triggered' && input.enabled === true) {
+        throw new ConflictError(
+          'Triggered guardrails must be explicitly re-armed via the rearm action after verifying rollout health',
+          'REARM_REQUIRED'
+        );
+      }
+
+      // A triggered guardrail preserves status='triggered' & enabled=false on ordinary PATCH updates;
+      // only explicit rearmGuardrail() may transition triggered -> armed.
+      const nextStatusUpdate =
+        fresh.status === 'triggered'
+          ? { status: 'triggered', enabled: false }
+          : input.enabled !== undefined
+          ? { enabled: input.enabled, status: input.enabled ? 'armed' : 'paused' }
+          : {};
+
       const updated = await tx.rolloutGuardrail.update({
         where: { id: guardrailId },
         data: {
@@ -286,23 +301,36 @@ export class GuardrailsService {
           ...(input.minSampleSize !== undefined && { minSampleSize: input.minSampleSize }),
           ...(input.windowMinutes !== undefined && { windowMinutes: input.windowMinutes }),
           ...(input.action !== undefined && { action: input.action }),
-          ...(input.enabled !== undefined && {
-            enabled: input.enabled,
-            status: input.enabled ? 'armed' : 'paused',
-          }),
+          ...nextStatusUpdate,
         },
       });
 
       await auditService.record(tx, {
         orgId,
-        projectId: existing.projectId,
-        environmentId: existing.environmentId,
+        projectId: fresh.projectId,
+        environmentId: fresh.environmentId,
         actorUserId: actorId,
         action: 'guardrail.updated',
         entityType: 'rollout_guardrail',
         entityId: guardrailId,
-        before: { threshold: existing.threshold, enabled: existing.enabled, status: existing.status, action: existing.action },
-        after: { threshold: updated.threshold, enabled: updated.enabled, status: updated.status, action: updated.action },
+        before: {
+          name: fresh.name,
+          threshold: fresh.threshold,
+          minSampleSize: fresh.minSampleSize,
+          windowMinutes: fresh.windowMinutes,
+          enabled: fresh.enabled,
+          status: fresh.status,
+          action: fresh.action,
+        },
+        after: {
+          name: updated.name,
+          threshold: updated.threshold,
+          minSampleSize: updated.minSampleSize,
+          windowMinutes: updated.windowMinutes,
+          enabled: updated.enabled,
+          status: updated.status,
+          action: updated.action,
+        },
         requestId: reqId,
       });
 
@@ -424,17 +452,28 @@ export class GuardrailsService {
     latestSampleAt: string | null;
   }> {
     const nowMs = Date.now();
-    const windowCutoff = new Date(nowMs - windowMinutes * 60 * 1000);
+    const windowDurationMs = windowMinutes * 60 * 1000;
+    const windowCutoff = new Date(nowMs - windowDurationMs);
     const futureCutoff = new Date(nowMs + MAX_FUTURE_CLOCK_SKEW_MS);
 
-    const samples = await prisma.telemetrySample.findMany({
+    // Allow tiny dispatch jitter (<= 2s) when an exact-duration sample is ingested right before evaluation,
+    // while strictly rejecting samples whose duration exceeds `windowMinutes` or start earlier than the cutoff.
+    const startToleranceCutoff = new Date(windowCutoff.getTime() - 2000);
+
+    const candidateSamples = await prisma.telemetrySample.findMany({
       where: {
         flagId,
         environmentId,
         metricName,
+        windowStart: { gte: startToleranceCutoff },
         windowEnd: { gte: windowCutoff, lte: futureCutoff },
       },
       orderBy: [{ windowEnd: 'desc' }, { createdAt: 'desc' }],
+    });
+
+    const samples = candidateSamples.filter((s) => {
+      const spanMs = s.windowEnd.getTime() - s.windowStart.getTime();
+      return spanMs > 0 && spanMs <= windowDurationMs + 1000;
     });
 
     if (samples.length > 0) {
@@ -493,16 +532,15 @@ export class GuardrailsService {
       };
     }
 
-    if (metricName === 'evaluation_error_rate') {
-      const hourCutoff = new Date(windowCutoff);
-      hourCutoff.setUTCMinutes(0, 0, 0);
-
+    // Hourly evaluation_counts cannot accurately measure sub-hour observation windows (< 60 minutes).
+    // Only query complete hourly buckets starting at or after `windowCutoff` when windowMinutes >= 60.
+    if (metricName === 'evaluation_error_rate' && windowMinutes >= 60) {
       const sums = await prisma.evaluationCount.groupBy({
         by: ['reasonKind'],
         where: {
           flagId,
           environmentId,
-          hourBucket: { gte: hourCutoff },
+          hourBucket: { gte: windowCutoff, lte: futureCutoff },
         },
         _sum: { count: true },
         _max: { hourBucket: true },
