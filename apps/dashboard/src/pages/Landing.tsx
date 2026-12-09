@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Play,
 } from 'lucide-react';
+import { DEMO_URL } from '../lib/env.js';
 
 export const LandingPage: React.FC = () => {
   // Hero Interactive State
@@ -73,19 +74,19 @@ export const LandingPage: React.FC = () => {
       author: 'Senior Systems Architect',
       metricNumber: '10,000',
       metricLabel: 'Discrete SHA-256 buckets with 0% cohort churn',
-      secondaryStat: '<1 μs',
-      secondaryLabel: 'Synchronous in-memory evaluation latency',
+      secondaryStat: '~0.4–7 μs',
+      secondaryLabel: 'Measured in-memory evaluation (Node v22)',
       tag: 'MATHEMATICAL STABILITY',
     },
     {
       id: 'killswitch',
       label: 'CIRCUIT BREAKER',
-      title: 'Instant kill switch halts incidents before monitoring alarms even fire.',
+      title: 'Kill switch halts incidents without redeploying your service.',
       quote:
-        'When a critical regression is detected in production, flipping the flag immediately disables execution for 100% of incoming evaluations. Connected SDKs update via polling or fallback immediately with zero deployment overhead.',
+        'When a regression is detected in production, flipping the flag immediately sets enabled=false for incoming evaluations. Connected SDKs pick up the updated snapshot within the bounded cache + poll interval.',
       author: 'Principal Reliability Engineer',
-      metricNumber: '0.0 ms',
-      metricLabel: 'Deployment time required to revert features',
+      metricNumber: '2s + Poll',
+      metricLabel: 'Bounded multi-instance snapshot propagation',
       secondaryStat: '100%',
       secondaryLabel: 'Reliable fallback to designated off-variant',
       tag: 'FAIL-SAFE RECOVERY',
@@ -119,12 +120,12 @@ export const LandingPage: React.FC = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-[#121316] text-[#ECEEF2] font-sans selection:bg-[#C5FF45] selection:text-black">
+    <div className="min-h-screen overflow-x-hidden bg-[#121316] text-[#ECEEF2] font-sans selection:bg-[#C5FF45] selection:text-black">
       {/* =========================================================================
           SECTION 1: NAVIGATION
           ========================================================================= */}
       <header className="sticky top-0 z-50 bg-[#121316]/95 backdrop-blur-md border-b border-[#23272E]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-18 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-4">
           {/* Logo & Brand Identity */}
           <Link to="/" className="flex items-center gap-3 group">
             <div className="w-9 h-9 rounded-xl bg-[#C5FF45] text-black flex items-center justify-center font-black text-lg shadow-sm group-hover:scale-105 transition-transform">
@@ -145,15 +146,17 @@ export const LandingPage: React.FC = () => {
             <a href="#proof" className="hover:text-white transition">Proof</a>
             <a href="#workflow" className="hover:text-white transition">Workflow</a>
             <a href="#resources" className="hover:text-white transition">Resources</a>
-            <a
-              href="http://localhost:3001"
-              target="_blank"
-              rel="noreferrer"
-              className="hover:text-[#C5FF45] transition flex items-center gap-1.5 text-white/90"
-            >
-              <span>Demo Store</span>
-              <ExternalLink size={12} className="text-[#C5FF45]" />
-            </a>
+            {DEMO_URL && (
+              <a
+                href={DEMO_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="hover:text-[#C5FF45] transition flex items-center gap-1.5 text-white/90"
+              >
+                <span>Demo Store</span>
+                <ExternalLink size={12} className="text-[#C5FF45]" />
+              </a>
+            )}
           </nav>
 
           {/* Navigation CTAs */}
@@ -224,24 +227,29 @@ export const LandingPage: React.FC = () => {
             </p>
 
             {/* Quickstart Form / CTA */}
-            <div className="max-w-md mx-auto flex flex-col sm:flex-row items-center gap-3 mb-14">
-              <div className="relative w-full">
+            <div className="max-w-lg mx-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-14">
+              <div className="relative flex-1 min-w-0">
                 <input
                   type="text"
                   readOnly
                   value="npm i @switchyard/sdk-node"
-                  className="w-full bg-[#181A20] border border-[#2B303B] rounded-full py-3.5 pl-5 pr-12 text-xs font-mono text-[#ECEEF2] focus:outline-none"
+                  className="w-full h-12 bg-[#181A20] border border-[#2B303B] rounded-full pl-5 pr-12 text-xs font-mono text-[#ECEEF2] focus:outline-none"
                 />
                 <button
+                  type="button"
                   onClick={() => copyToClipboard('npm i @switchyard/sdk-node', 'install')}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 text-[#A3A9B5] hover:text-[#C5FF45] transition"
                   title="Copy install command"
+                  aria-label="Copy install command"
                 >
                   {copiedInstall ? <Check size={15} className="text-[#C5FF45]" /> : <Copy size={15} />}
                 </button>
               </div>
               <Link to="/signup" className="w-full sm:w-auto shrink-0">
-                <button className="w-full bg-[#C5FF45] hover:bg-[#b8f536] text-black font-extrabold text-sm px-6 py-3.5 rounded-full transition-all shadow-md hover:shadow-lg hover:shadow-[#C5FF45]/25 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  className="w-full h-12 bg-[#C5FF45] hover:bg-[#b8f536] text-black font-extrabold text-sm px-6 rounded-full transition-all shadow-md hover:shadow-lg hover:shadow-[#C5FF45]/25 flex items-center justify-center gap-2 whitespace-nowrap"
+                >
                   <span>Get Started</span>
                   <ArrowRight size={15} strokeWidth={2.5} />
                 </button>
@@ -286,14 +294,16 @@ export const LandingPage: React.FC = () => {
                   </div>
                   {/* Interactive Kill Switch Toggle */}
                   <button
+                    type="button"
+                    aria-label="Toggle demo feature flag"
                     onClick={() => setHeroToggle(!heroToggle)}
-                    className={`relative inline-flex h-7 w-13 items-center rounded-full transition-colors ${
+                    className={`relative inline-flex h-7 w-14 shrink-0 items-center rounded-full transition-colors ${
                       heroToggle ? 'bg-[#C5FF45]' : 'bg-[#323843]'
                     }`}
                   >
                     <span
                       className={`inline-block h-5 w-5 transform rounded-full bg-black transition-transform ${
-                        heroToggle ? 'translate-x-7' : 'translate-x-1'
+                        heroToggle ? 'translate-x-8' : 'translate-x-1'
                       }`}
                     />
                   </button>
@@ -328,15 +338,15 @@ export const LandingPage: React.FC = () => {
                     <span>Evaluate User Identifier</span>
                     <span className="text-[10px] font-mono text-[#A3A9B5]">SHA-256 Hash Ring</span>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                     <input
                       type="text"
                       value={heroUserKey}
                       onChange={(e) => setHeroUserKey(e.target.value)}
-                      className="flex-1 bg-[#1A1D24] border border-[#2B303B] rounded-lg px-3 py-2 text-xs font-mono text-[#ECEEF2] focus:outline-none focus:border-[#C5FF45]"
+                      className="flex-1 min-w-0 bg-[#1A1D24] border border-[#2B303B] rounded-lg px-3 py-2 text-xs font-mono text-[#ECEEF2] focus:outline-none focus:border-[#C5FF45]"
                       placeholder="user_key..."
                     />
-                    <div className="px-3 py-2 rounded-lg bg-[#252A35] text-xs font-mono text-[#A3A9B5]">
+                    <div className="px-3 py-2 rounded-lg bg-[#252A35] text-xs font-mono text-[#A3A9B5] shrink-0 text-center">
                       Bucket: <span className="text-white font-bold">{heroBucket}</span> / 10000
                     </div>
                   </div>
@@ -374,7 +384,7 @@ export const LandingPage: React.FC = () => {
                   </p>
                   <div className="flex items-center gap-4 text-xs font-mono text-[#A3A9B5] pt-2 border-t border-white/10">
                     <div>
-                      Latency: <span className="text-[#C5FF45] font-bold">&lt; 0.8 μs</span>
+                      Mode: <span className="text-[#C5FF45] font-bold">In-Memory Sync</span>
                     </div>
                     <div>
                       Network IO: <span className="text-white font-bold">0 calls</span>
@@ -386,7 +396,7 @@ export const LandingPage: React.FC = () => {
                 <div className="grid grid-cols-2 gap-3">
                   <div className="bg-[#1A1D24] p-4 rounded-xl border border-[#262B35]">
                     <span className="text-[11px] text-[#A3A9B5] block mb-1">Local Evaluation</span>
-                    <span className="text-2xl font-black text-white font-mono">&lt; 1 μs</span>
+                    <span className="text-2xl font-black text-white font-mono">~0.4–7 μs</span>
                     <span className="text-[10px] text-[#3DD68C] block mt-1">In-Memory Cache</span>
                   </div>
                   <div className="bg-[#1A1D24] p-4 rounded-xl border border-[#262B35]">
@@ -404,7 +414,7 @@ export const LandingPage: React.FC = () => {
       {/* =========================================================================
           SECTION 3: CREATIVE EDITORIAL CARDS (LaunchDarkly Screenshot 1 & 4)
           ========================================================================= */}
-      <section className="py-24 bg-[#121316] relative border-b border-[#23272E]">
+      <section className="py-20 lg:py-24 bg-[#121316] relative border-b border-[#23272E]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           {/* Section Heading */}
           <div className="mb-14">
@@ -433,7 +443,7 @@ export const LandingPage: React.FC = () => {
 
               {/* Organic sunset/cloud illustration in card base */}
               <div className="absolute bottom-0 left-0 right-0 h-44 pointer-events-none opacity-90 group-hover:opacity-100 transition-opacity">
-                <svg viewBox="0 0 500 180" fill="none" className="w-full h-full preserve-3d">
+                <svg viewBox="0 0 500 180" preserveAspectRatio="none" fill="none" className="w-full h-full">
                   <defs>
                     <linearGradient id="sunsetGrad" x1="0%" y1="0%" x2="100%" y2="100%">
                       <stop offset="0%" stopColor="#FF6B35" />
@@ -506,7 +516,7 @@ export const LandingPage: React.FC = () => {
 
             {/* Vibrant pink organic wave lozenge graphic */}
             <div className="absolute bottom-0 left-0 right-0 h-32 pointer-events-none opacity-70">
-              <svg viewBox="0 0 1000 120" fill="none" className="w-full h-full">
+              <svg viewBox="0 0 1000 120" preserveAspectRatio="none" fill="none" className="w-full h-full">
                 <defs>
                   <linearGradient id="pinkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
                     <stop offset="0%" stopColor="#FF3B81" />
@@ -521,8 +531,8 @@ export const LandingPage: React.FC = () => {
             </div>
 
             {/* Prompt Command Box */}
-            <div className="relative z-10 bg-[#0E1013]/90 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="flex items-center gap-3 w-full overflow-x-auto text-xs font-mono text-[#ECEEF2]">
+            <div className="relative z-10 bg-[#0E1013]/90 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-3 flex-1 min-w-0 overflow-x-auto text-xs font-mono text-[#ECEEF2]">
                 <Terminal size={16} className="text-[#FF3B81] shrink-0" />
                 <span className="text-[#C5FF45] font-bold">Onboard me to Switchyard:</span>
                 <span className="text-[#A3A9B5] truncate">
@@ -550,11 +560,11 @@ export const LandingPage: React.FC = () => {
           SECTION 4: INTERACTIVE NUMBERED FEATURE SHOWCASE (01 - 05)
           (Exact Recreation of LaunchDarkly Screenshot 3 & 4 Pattern)
           ========================================================================= */}
-      <section id="showcase" className="py-24 bg-[#F4F2EC] text-[#14171C] border-b border-[#D8D5CC]">
+      <section id="showcase" className="py-20 lg:py-24 bg-[#F4F2EC] text-[#14171C] border-b border-[#D8D5CC]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
             {/* Left Column: Editorial Headline + 01-05 Selectors */}
-            <div className="lg:col-span-5 sticky top-28">
+            <div className="lg:col-span-5 lg:sticky lg:top-24">
               <span className="text-xs uppercase font-mono tracking-widest text-[#555A65] block mb-3 font-bold">
                 Platform Capabilities
               </span>
@@ -601,7 +611,7 @@ export const LandingPage: React.FC = () => {
                   {activeNumber === 3 &&
                     'Strict isolation across Development, Staging, and Production. Environment-scoped keys guarantee safe staging tests.'}
                   {activeNumber === 4 &&
-                    'SDKs cache flag rules in-memory and poll with HTTP 304 ETags. Evaluate flags synchronously in under 1 microsecond without network round-trips.'}
+                    'SDKs cache flag and segment snapshots in memory and poll with HTTP 304 ETags, evaluating rules synchronously in microseconds without network hops.'}
                   {activeNumber === 5 &&
                     'Optimistic concurrency locking prevents overwrite collisions, backed by emergency one-click kill switches and full audit logs.'}
                 </p>
@@ -772,10 +782,10 @@ export const LandingPage: React.FC = () => {
                 {/* 04: Local SDK Evaluation Demo */}
                 {activeNumber === 4 && (
                   <div className="space-y-6">
-                    <div className="pb-4 border-b border-[#2A2E39] flex items-center justify-between">
+                    <div className="pb-4 border-b border-[#2A2E39] flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="text-xs font-mono text-[#A3A9B5]">IN-MEMORY SDK ENGINE</span>
-                        <h4 className="text-lg font-bold text-white font-mono">Sub-Microsecond Synchronous Loop</h4>
+                        <h4 className="text-lg font-bold text-white font-mono">Zero-Network Synchronous Loop</h4>
                       </div>
                       <span className="px-3 py-1 rounded-full bg-[#3DD68C]/20 text-[#3DD68C] text-xs font-mono font-bold">
                         ETag 304 Match
@@ -785,22 +795,22 @@ export const LandingPage: React.FC = () => {
                     <div className="bg-[#12141A] p-5 rounded-xl border border-[#262B35]">
                       <div className="flex items-center justify-between mb-4 text-xs font-mono text-[#A3A9B5]">
                         <span>Client Application Process</span>
-                        <span>Switchyard Edge CDN</span>
+                        <span>Switchyard Control Plane</span>
                       </div>
                       {/* Flow Diagram */}
-                      <div className="flex items-center justify-between p-3 bg-[#1C2029] rounded-lg border border-[#2B303B] text-xs font-mono">
+                      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 bg-[#1C2029] rounded-lg border border-[#2B303B] text-xs font-mono">
                         <div className="text-center">
                           <span className="text-[#C5FF45] font-bold block">client.isEnabled()</span>
-                          <span className="text-[10px] text-[#A3A9B5]">&lt; 0.8 microseconds</span>
+                          <span className="text-[10px] text-[#A3A9B5]">~0.4–7 μs in memory</span>
                         </div>
-                        <ArrowRight size={16} className="text-[#3DD68C]" />
+                        <ArrowRight size={16} className="text-[#3DD68C] rotate-90 sm:rotate-0 shrink-0" />
                         <div className="text-center">
                           <span className="text-white font-bold block">Memory Cache</span>
                           <span className="text-[10px] text-[#3DD68C]">Zero Network Hop</span>
                         </div>
-                        <ArrowRight size={16} className="text-[#A3A9B5]" />
+                        <ArrowRight size={16} className="text-[#A3A9B5] rotate-90 sm:rotate-0 shrink-0" />
                         <div className="text-center">
-                          <span className="text-[#A3A9B5] block">Polling (15s)</span>
+                          <span className="text-[#A3A9B5] block">Polling (5–30s)</span>
                           <span className="text-[10px] text-[#A3A9B5]">HTTP 304 Not Modified</span>
                         </div>
                       </div>
@@ -847,7 +857,7 @@ export const LandingPage: React.FC = () => {
       {/* =========================================================================
           SECTION 5: PRODUCT PROOF (Adapted from Savage X Fenty Screenshot 1 Layout)
           ========================================================================= */}
-      <section id="proof" className="py-24 bg-[#121316] border-b border-[#23272E]">
+      <section id="proof" className="py-20 lg:py-24 bg-[#121316] border-b border-[#23272E]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             {/* Left Column: Vertical Pill Selector Buttons (Screenshot 1 Savage X Fenty style) */}
@@ -918,17 +928,17 @@ export const LandingPage: React.FC = () => {
       {/* =========================================================================
           SECTION 6: DEVELOPER WORKFLOW (4-Step Visual Flow)
           ========================================================================= */}
-      <section id="workflow" className="py-24 bg-[#121316] border-b border-[#23272E]">
+      <section id="workflow" className="py-20 lg:py-24 bg-[#121316] border-b border-[#23272E]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center max-w-3xl mx-auto mb-16">
+          <div className="text-center max-w-3xl mx-auto mb-14">
             <span className="text-xs uppercase font-mono tracking-widest text-[#C5FF45] block mb-3 font-bold">
               Integration Lifecycle
             </span>
             <h2 className="text-4xl sm:text-5xl font-extrabold text-white tracking-tight leading-tight mb-4">
-              From flag creation to sub-microsecond evaluation in four steps.
+              From flag creation to local evaluation in four steps.
             </h2>
             <p className="text-base text-[#A3A9B5]">
-              A complete runtime platform designed for high-concurrency systems and zero operational friction.
+              A complete runtime platform designed for deterministic rollouts and zero operational friction.
             </p>
           </div>
 
@@ -943,7 +953,7 @@ export const LandingPage: React.FC = () => {
               {
                 step: '02',
                 title: 'Target & Rollout',
-                desc: 'Configure progressive rollout percentages, user attribute filters, and tenant-scoped rules.',
+                desc: 'Configure progressive rollout percentages, reusable segments, and tenant-scoped rules.',
                 icon: GitBranch,
               },
               {
@@ -955,7 +965,7 @@ export const LandingPage: React.FC = () => {
               {
                 step: '04',
                 title: 'Evaluate In-Memory',
-                desc: 'Synchronously evaluate flags in under 1 microsecond using in-memory cached rulesets.',
+                desc: 'Synchronously evaluate flags in process memory with zero per-call network I/O.',
                 icon: Cpu,
               },
             ].map((item, idx) => (
@@ -986,7 +996,7 @@ export const LandingPage: React.FC = () => {
       {/* =========================================================================
           SECTION 7: ILLUSTRATED RESOURCES SECTION (LaunchDarkly Screenshot 1 Bottom)
           ========================================================================= */}
-      <section id="resources" className="py-24 bg-[#121316] border-b border-[#23272E]">
+      <section id="resources" className="py-20 lg:py-24 bg-[#121316] border-b border-[#23272E]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="mb-14">
             <span className="text-xs uppercase font-mono tracking-widest text-[#C5FF45] block mb-3 font-bold">
@@ -1000,10 +1010,13 @@ export const LandingPage: React.FC = () => {
           {/* 4 Illustrated Cards in a Row (Screenshot 1 Bottom Pattern) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             {/* Resource Card 1: Orange cloud with Pencil */}
-            <div className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#FF6B35]/50 transition-all min-h-[300px]">
+            <a
+              href="#workflow"
+              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#FF6B35]/50 transition-all min-h-[300px]"
+            >
               {/* Graphic background */}
               <div className="h-32 rounded-xl bg-[#221B1A] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" className="w-full h-full">
+                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
                   <path d="M0 120 C 40 60, 100 40, 160 70 C 180 80, 190 100, 200 120 Z" fill="#FF6B35" />
                 </svg>
                 <div className="absolute inset-0 flex items-center justify-center">
@@ -1020,12 +1033,15 @@ export const LandingPage: React.FC = () => {
               <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
                 <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
               </div>
-            </div>
+            </a>
 
             {/* Resource Card 2: Blue starburst with Docs */}
-            <div className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#38BDF8]/50 transition-all min-h-[300px]">
+            <a
+              href="#showcase"
+              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#38BDF8]/50 transition-all min-h-[300px]"
+            >
               <div className="h-32 rounded-xl bg-[#16212E] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" className="w-full h-full">
+                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
                   <polygon points="100,10 125,50 170,55 135,85 145,130 100,105 55,130 65,85 30,55 75,50" fill="#38BDF8" opacity="0.8" />
                 </svg>
                 <div className="absolute inset-0 flex items-center justify-center">
@@ -1036,18 +1052,23 @@ export const LandingPage: React.FC = () => {
                 <h3 className="text-base font-bold text-white mb-1.5">Explore our SDK docs.</h3>
                 <span className="text-[11px] uppercase font-mono text-[#38BDF8] font-bold block mb-2">Documentation</span>
                 <p className="text-xs text-[#A3A9B5] leading-relaxed">
-                  Learn best practices for integrating the Node.js SDK and managing polling intervals.
+                  Learn best practices for integrating the Node.js and React SDKs with ETag polling.
                 </p>
               </div>
               <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
                 <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
               </div>
-            </div>
+            </a>
 
             {/* Resource Card 3: Pink wave with Video Demo */}
-            <div className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#FF3B81]/50 transition-all min-h-[300px]">
+            <a
+              href={DEMO_URL || '/signup'}
+              target={DEMO_URL ? '_blank' : undefined}
+              rel={DEMO_URL ? 'noreferrer' : undefined}
+              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#FF3B81]/50 transition-all min-h-[300px]"
+            >
               <div className="h-32 rounded-xl bg-[#281822] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" className="w-full h-full">
+                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
                   <path d="M0 120 C 50 40, 150 20, 200 100 L 200 120 Z" fill="#FF3B81" />
                 </svg>
                 <div className="absolute inset-0 flex items-center justify-center">
@@ -1064,12 +1085,15 @@ export const LandingPage: React.FC = () => {
               <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
                 <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
               </div>
-            </div>
+            </a>
 
             {/* Resource Card 4: Lime radiant lines with Architecture Spec */}
-            <div className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#C5FF45]/50 transition-all min-h-[300px]">
+            <a
+              href="#proof"
+              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#C5FF45]/50 transition-all min-h-[300px]"
+            >
               <div className="h-32 rounded-xl bg-[#202917] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" className="w-full h-full">
+                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
                   <polygon points="0,120 200,0 200,120" fill="#C5FF45" />
                 </svg>
                 <div className="absolute inset-0 flex items-center justify-center">
@@ -1086,7 +1110,7 @@ export const LandingPage: React.FC = () => {
               <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
                 <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
               </div>
-            </div>
+            </a>
           </div>
         </div>
       </section>
@@ -1094,10 +1118,10 @@ export const LandingPage: React.FC = () => {
       {/* =========================================================================
           SECTION 8: DRAMATIC FINAL CALL TO ACTION (LaunchDarkly Screenshot 3 & 1 Bottom)
           ========================================================================= */}
-      <section className="relative py-28 bg-[#101115] overflow-hidden border-b border-[#23272E]">
+      <section className="relative py-24 lg:py-28 bg-[#101115] overflow-hidden border-b border-[#23272E]">
         {/* Pink and Electric Lime Organic Wave Art */}
         <div className="absolute bottom-0 left-0 right-0 h-48 pointer-events-none opacity-80">
-          <svg viewBox="0 0 1200 160" fill="none" className="w-full h-full">
+          <svg viewBox="0 0 1200 160" preserveAspectRatio="none" fill="none" className="w-full h-full">
             <path
               d="M0 160 C 300 40, 700 30, 1200 120 L 1200 160 Z"
               fill="#FF3B81"
@@ -1120,21 +1144,31 @@ export const LandingPage: React.FC = () => {
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-            <Link to="/signup">
-              <button className="w-full sm:w-auto bg-[#C5FF45] hover:bg-[#b8f536] text-black font-extrabold text-sm px-8 py-4 rounded-full transition-all shadow-xl hover:shadow-[#C5FF45]/30 flex items-center justify-center gap-2">
+            <Link to="/signup" className="w-full sm:w-auto">
+              <button className="w-full sm:w-auto h-12 bg-[#C5FF45] hover:bg-[#b8f536] text-black font-extrabold text-sm px-8 rounded-full transition-all shadow-xl hover:shadow-[#C5FF45]/30 flex items-center justify-center gap-2">
                 <span>Start Free Trial</span>
                 <ArrowRight size={15} strokeWidth={2.5} />
               </button>
             </Link>
-            <a
-              href="http://localhost:3001"
-              target="_blank"
-              rel="noreferrer"
-              className="w-full sm:w-auto bg-[#1A1D24] hover:bg-[#232730] text-white font-bold text-sm px-8 py-4 rounded-full border border-white/10 transition-all flex items-center justify-center gap-2"
-            >
-              <span>Launch Demo Store</span>
-              <ExternalLink size={14} />
-            </a>
+            {DEMO_URL ? (
+              <a
+                href={DEMO_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="w-full sm:w-auto h-12 bg-[#1A1D24] hover:bg-[#232730] text-white font-bold text-sm px-8 rounded-full border border-white/10 transition-all flex items-center justify-center gap-2"
+              >
+                <span>Launch Demo Store</span>
+                <ExternalLink size={14} />
+              </a>
+            ) : (
+              <a
+                href="#showcase"
+                className="w-full sm:w-auto h-12 bg-[#1A1D24] hover:bg-[#232730] text-white font-bold text-sm px-8 rounded-full border border-white/10 transition-all flex items-center justify-center gap-2"
+              >
+                <span>Explore Capabilities</span>
+                <ArrowRight size={14} />
+              </a>
+            )}
           </div>
         </div>
       </section>
@@ -1193,17 +1227,19 @@ export const LandingPage: React.FC = () => {
               <ul className="space-y-2.5">
                 <li><a href="#resources" className="hover:text-white transition">Quickstart Guide</a></li>
                 <li><a href="#resources" className="hover:text-white transition">Node.js SDK</a></li>
-                <li>
-                  <a
-                    href="http://localhost:3001"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="hover:text-[#C5FF45] transition flex items-center gap-1"
-                  >
-                    <span>Demo Store</span>
-                    <ExternalLink size={10} />
-                  </a>
-                </li>
+                {DEMO_URL && (
+                  <li>
+                    <a
+                      href={DEMO_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hover:text-[#C5FF45] transition flex items-center gap-1"
+                    >
+                      <span>Demo Store</span>
+                      <ExternalLink size={10} />
+                    </a>
+                  </li>
+                )}
                 <li>
                   <Link to="/login" className="hover:text-white transition">
                     Dashboard Login

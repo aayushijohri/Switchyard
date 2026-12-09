@@ -35,9 +35,62 @@ export interface CachedApiKey {
   cachedAt: number;
 }
 
-// 30-second lookup cache for SDK performance
+/**
+ * Bounded API key authentication cache.
+ * Cross-instance revocation propagation guarantee: <= 5,000 ms (5s cache TTL) across API instances,
+ * and immediate (0ms) within the instance handling the revoke request.
+ */
+export const API_KEY_CACHE_TTL_MS = 5000;
+const MAX_KEY_CACHE_SIZE = 5000;
+const MAX_THROTTLE_SIZE = 5000;
+const LAST_USED_THROTTLE_MS = 60000;
+
+let apiKeyCacheTtlOverrideMs: number | null = null;
+export function getApiKeyCacheTtlMs(): number {
+  return apiKeyCacheTtlOverrideMs ?? API_KEY_CACHE_TTL_MS;
+}
+export function setApiKeyCacheTtlForTest(ttlMs: number | null): void {
+  apiKeyCacheTtlOverrideMs = ttlMs;
+}
+
 const keyCache = new Map<string, CachedApiKey>();
 const lastUsedThrottle = new Map<string, number>();
+
+export function clearApiKeyCaches(): void {
+  keyCache.clear();
+  lastUsedThrottle.clear();
+}
+
+export function getApiKeyCacheSizes(): { keyCacheSize: number; throttleSize: number } {
+  return { keyCacheSize: keyCache.size, throttleSize: lastUsedThrottle.size };
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+    }
+  }
+  map.set(key, value);
+}
+
+setInterval(() => {
+  const now = Date.now();
+  const ttl = getApiKeyCacheTtlMs();
+  for (const [k, entry] of keyCache.entries()) {
+    if (now - entry.cachedAt >= ttl) {
+      keyCache.delete(k);
+    }
+  }
+  for (const [k, ts] of lastUsedThrottle.entries()) {
+    if (now - ts >= LAST_USED_THROTTLE_MS * 2) {
+      lastUsedThrottle.delete(k);
+    }
+  }
+}, 60 * 1000).unref();
 
 export class ApiKeysService {
   public async listKeys(orgId: string, projectKey: string, envKey: string) {
@@ -195,10 +248,10 @@ export class ApiKeysService {
 
     const keyHash = createHash('sha256').update(rawKey).digest('hex');
     const now = Date.now();
+    const ttlMs = getApiKeyCacheTtlMs();
 
-    // Check cache
     const cached = keyCache.get(keyHash);
-    if (cached && now - cached.cachedAt < 30000) {
+    if (cached && ttlMs > 0 && now - cached.cachedAt < ttlMs) {
       if (cached.revokedAt !== null) {
         throw new UnauthenticatedError('API key has been revoked');
       }
@@ -216,10 +269,12 @@ export class ApiKeysService {
     });
 
     if (!keyRecord || keyRecord.environment.project.archivedAt !== null) {
+      keyCache.delete(keyHash);
       throw new UnauthenticatedError('Invalid API key');
     }
 
     if (keyRecord.revokedAt !== null) {
+      keyCache.delete(keyHash);
       throw new UnauthenticatedError('API key has been revoked');
     }
 
@@ -234,7 +289,9 @@ export class ApiKeysService {
       cachedAt: now,
     };
 
-    keyCache.set(keyHash, cachedEntry);
+    if (ttlMs > 0) {
+      setBoundedMap(keyCache, keyHash, cachedEntry, MAX_KEY_CACHE_SIZE);
+    }
     this.throttleLastUsedUpdate(keyRecord.id);
 
     return cachedEntry;
@@ -243,9 +300,8 @@ export class ApiKeysService {
   private throttleLastUsedUpdate(keyId: string): void {
     const now = Date.now();
     const lastUpdated = lastUsedThrottle.get(keyId) || 0;
-    if (now - lastUpdated > 60000) {
-      // update at most once per minute
-      lastUsedThrottle.set(keyId, now);
+    if (now - lastUpdated > LAST_USED_THROTTLE_MS) {
+      setBoundedMap(lastUsedThrottle, keyId, now, MAX_THROTTLE_SIZE);
       prisma.apiKey
         .update({
           where: { id: keyId },

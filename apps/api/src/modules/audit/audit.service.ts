@@ -18,35 +18,71 @@ export interface AuditRecordInput {
 const REDACTED_KEYS = new Set([
   'password',
   'passwordhash',
-  'password_hash',
+  'accesstoken',
+  'refreshtoken',
   'token',
   'tokenhash',
-  'token_hash',
   'keyhash',
-  'key_hash',
   'secret',
+  'clientsecret',
   'apikey',
+  'privatekey',
+  'authorization',
+  'authheader',
+  'cookie',
+  'setcookie',
+  'bearer',
+  'jwt',
+  'credential',
+  'credentials',
 ]);
 
+function isSensitiveKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[-_]/g, '');
+  if (REDACTED_KEYS.has(normalized)) return true;
+  if (
+    normalized.endsWith('secret') ||
+    normalized.endsWith('password') ||
+    normalized.endsWith('passwordhash') ||
+    normalized.endsWith('accesstoken') ||
+    normalized.endsWith('refreshtoken') ||
+    normalized.endsWith('tokenhash') ||
+    normalized.endsWith('keyhash') ||
+    normalized.endsWith('apikey') ||
+    normalized.endsWith('privatekey')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Sanitizes JSON objects to ensure credentials and secrets are never committed to audit logs.
+ * Sanitizes JSON values so credentials and secrets are never persisted in audit logs,
+ * while accurately preserving Dates, BigInts, booleans (`false`), numbers (`0`), strings (`""`), and `null`.
  */
-export function sanitizeAuditData(data: unknown): unknown {
+export function sanitizeAuditData(data: unknown, seen = new WeakSet<object>()): unknown {
   if (data === null || data === undefined) return data;
+  if (data instanceof Date) return data.toISOString();
+  if (typeof data === 'bigint') return data.toString();
   if (typeof data !== 'object') return data;
 
+  if (seen.has(data)) {
+    return '[CIRCULAR]';
+  }
+  seen.add(data);
+
   if (Array.isArray(data)) {
-    return data.map((item) => sanitizeAuditData(item));
+    return data.map((item) => sanitizeAuditData(item, seen));
   }
 
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
-    if (REDACTED_KEYS.has(key.toLowerCase())) {
+    if (isSensitiveKey(key)) {
       sanitized[key] = '[REDACTED]';
-    } else if (typeof value === 'object' && value !== null) {
-      sanitized[key] = sanitizeAuditData(value);
+    } else if (value === undefined) {
+      continue;
     } else {
-      sanitized[key] = value;
+      sanitized[key] = sanitizeAuditData(value, seen);
     }
   }
 
@@ -58,8 +94,15 @@ export class AuditService {
    * Records an audit log inside an ongoing database transaction.
    */
   public async record(tx: Prisma.TransactionClient, input: AuditRecordInput): Promise<void> {
-    const cleanBefore = input.before ? (sanitizeAuditData(input.before) as Prisma.InputJsonValue) : Prisma.JsonNull;
-    const cleanAfter = input.after ? (sanitizeAuditData(input.after) as Prisma.InputJsonValue) : Prisma.JsonNull;
+    const cleanBefore =
+      input.before !== undefined && input.before !== null
+        ? (sanitizeAuditData(input.before) as Prisma.InputJsonValue)
+        : Prisma.JsonNull;
+
+    const cleanAfter =
+      input.after !== undefined && input.after !== null
+        ? (sanitizeAuditData(input.after) as Prisma.InputJsonValue)
+        : Prisma.JsonNull;
 
     await tx.auditLog.create({
       data: {
@@ -88,11 +131,11 @@ export class AuditService {
       environmentId?: string;
       actorUserId?: string;
       action?: string;
-      cursor?: string;
+      cursor?: bigint;
       limit?: number;
     }
   ) {
-    const limit = Math.min(filters.limit || 20, 100);
+    const limit = Math.min(Math.max(filters.limit ?? 20, 1), 100);
     const where: Prisma.AuditLogWhereInput = {
       orgId,
       ...(filters.projectId && { projectId: filters.projectId }),
@@ -105,23 +148,19 @@ export class AuditService {
       where,
       take: limit + 1,
       orderBy: { id: 'desc' },
-      ...(filters.cursor
+      ...(filters.cursor !== undefined
         ? {
-            cursor: { id: BigInt(filters.cursor) },
+            cursor: { id: filters.cursor },
             skip: 1,
           }
         : {}),
     });
 
-    let nextCursor: string | null = null;
-    if (items.length > limit) {
-      const nextItem = items.pop();
-      if (nextItem) {
-        nextCursor = nextItem.id.toString();
-      }
-    }
+    const hasMore = items.length > limit;
+    const pageItems = hasMore ? items.slice(0, limit) : items;
+    const nextCursor = hasMore && pageItems.length > 0 ? pageItems[pageItems.length - 1]!.id.toString() : null;
 
-    const serializedItems = items.map((item) => ({
+    const serializedItems = pageItems.map((item) => ({
       id: item.id.toString(),
       orgId: item.orgId,
       projectId: item.projectId,

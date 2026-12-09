@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { apiRequest, setAccessToken } from './api.js';
+import { apiRequest, getAccessToken, performRefresh, setAccessToken } from './api.js';
 
 export interface User {
   id: string;
@@ -33,14 +33,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Attempt silent session restoration via refresh cookie
+    let active = true;
+    // Attempt single-flight silent session restoration via refresh cookie (safe under StrictMode double-mount)
     const initAuth = async () => {
       try {
-        const refreshRes = await fetch('/api/auth/refresh', { method: 'POST' });
-        if (refreshRes.ok) {
-          const { accessToken } = await refreshRes.json();
-          setAccessToken(accessToken);
+        const token = getAccessToken() || (await performRefresh());
+        if (token && active) {
           const me = await apiRequest('/api/auth/me');
+          if (!active) return;
           setUser(me.user);
           setOrganization(me.organization);
           setRole(me.role);
@@ -48,11 +48,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // Not logged in, fine
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     };
 
     initAuth();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const login = async (data: any) => {

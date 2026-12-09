@@ -1,64 +1,106 @@
 import { prisma } from '../../lib/db.js';
-import { DatabaseUnavailableError, NotFoundError } from '../../lib/errors.js';
+import { AppError, DatabaseUnavailableError, NotFoundError } from '../../lib/errors.js';
 import { logger } from '../../lib/logger.js';
-import { getCachedSnapshot, setCachedSnapshot, CachedSnapshotEntry } from './snapshotCache.js';
-import { evaluate, FlagDefinition, FlagEnvironmentConfigSchema } from '@switchyard/eval-core';
+import { analyticsService } from '../analytics/analytics.service.js';
+import {
+  CachedSnapshotEntry,
+  getCachedSnapshot,
+  getLatestVersionCheck,
+  getSnapshotCacheTtlMs,
+  getStaleFallbackSnapshot,
+  setCachedSnapshot,
+  setLatestVersionCheck,
+} from './snapshotCache.js';
+import {
+  evaluate,
+  FlagDefinition,
+  FlagEnvironmentConfigSchema,
+  SegmentDefinition,
+} from '@switchyard/eval-core';
 
 export class SnapshotService {
   public async getSnapshot(environmentId: string): Promise<{ entry: CachedSnapshotEntry; isStale: boolean }> {
-    const cached = getCachedSnapshot(environmentId);
     const now = Date.now();
+    const ttlMs = getSnapshotCacheTtlMs();
 
-    // 1. Fresh cache within 15s TTL
-    if (cached && now - cached.builtAt < 15000) {
-      return { entry: cached, isStale: false };
+    // 1. Bounded version-check fast path (prevents indefinite cross-instance staleness)
+    const latestCheck = getLatestVersionCheck(environmentId);
+    if (latestCheck && ttlMs > 0 && now - latestCheck.checkedAt < ttlMs) {
+      const fastHit = getCachedSnapshot(environmentId, latestCheck.version);
+      if (fastHit) {
+        return { entry: fastHit, isStale: false };
+      }
     }
 
     try {
-      // 2. Cheap check: read environment snapshot_version
+      // 2. Verify environment existence & current snapshotVersion in PostgreSQL
       const env = await prisma.environment.findUnique({
         where: { id: environmentId },
-        select: { id: true, key: true, snapshotVersion: true },
+        select: {
+          id: true,
+          key: true,
+          projectId: true,
+          snapshotVersion: true,
+          project: { select: { archivedAt: true } },
+        },
       });
 
-      if (!env) {
+      if (!env || env.project.archivedAt !== null) {
         throw new NotFoundError('Environment not found');
       }
 
       const currentVersion = Number(env.snapshotVersion);
 
-      // Cache hit on version unchanged
-      if (cached && cached.version === currentVersion) {
-        cached.builtAt = now;
-        return { entry: cached, isStale: false };
+      // 3. Version-keyed cache hit (`${environmentId}:v${currentVersion}`)
+      const versionHit = getCachedSnapshot(environmentId, currentVersion);
+      if (versionHit) {
+        setLatestVersionCheck(environmentId, currentVersion, now);
+        return { entry: versionHit, isStale: false };
       }
 
-      // 3. Rebuild full snapshot
-      const configs = await prisma.flagEnvironmentConfig.findMany({
-        where: {
-          environmentId,
-          flag: { archivedAt: null },
-        },
-        include: { flag: true },
-      });
+      // 4. Rebuild full snapshot (flags + active project segments) from PostgreSQL
+      const [configs, segmentRows] = await Promise.all([
+        prisma.flagEnvironmentConfig.findMany({
+          where: {
+            environmentId,
+            flag: { archivedAt: null },
+          },
+          include: { flag: true },
+        }),
+        prisma.segment.findMany({
+          where: {
+            projectId: env.projectId,
+            archivedAt: null,
+          },
+        }),
+      ]);
+
+      const segmentsMap: Record<string, SegmentDefinition> = {};
+      for (const seg of segmentRows) {
+        segmentsMap[seg.key] = {
+          key: seg.key,
+          includedKeys: seg.includedKeys,
+          excludedKeys: seg.excludedKeys,
+          rules: (seg.rules as unknown as SegmentDefinition['rules']) || [],
+        };
+      }
 
       const flagsMap: Record<string, FlagDefinition> = {};
 
       for (const configRow of configs) {
         const flag = configRow.flag;
         try {
-          // Validate stored config JSON with shared zod schema
           const validatedConfig = FlagEnvironmentConfigSchema.parse(configRow.config);
 
           flagsMap[flag.key] = {
             key: flag.key,
-            kind: flag.kind as any,
+            kind: flag.kind as FlagDefinition['kind'],
             salt: flag.salt,
-            variants: flag.variants as any,
+            variants: flag.variants as FlagDefinition['variants'],
             enabled: configRow.enabled,
             offVariant: validatedConfig.offVariant,
-            rules: validatedConfig.rules as any,
-            fallthrough: validatedConfig.fallthrough as any,
+            rules: validatedConfig.rules as FlagDefinition['rules'],
+            fallthrough: validatedConfig.fallthrough as FlagDefinition['fallthrough'],
             version: configRow.version,
           };
         } catch (validationErr) {
@@ -73,6 +115,7 @@ export class SnapshotService {
         version: currentVersion,
         environment: env.key,
         flags: flagsMap,
+        segments: segmentsMap,
       };
 
       const body = JSON.stringify(payload);
@@ -89,13 +132,17 @@ export class SnapshotService {
       setCachedSnapshot(environmentId, newEntry);
       return { entry: newEntry, isStale: false };
     } catch (err) {
-      // Degraded resilience: If DB fails and stale snapshot exists in memory, serve stale!
-      if (cached) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+
+      const fallback = getStaleFallbackSnapshot(environmentId);
+      if (fallback) {
         logger.warn(
           { err, environmentId },
           'Database unavailable during snapshot build; serving stale cache with X-Switchyard-Stale'
         );
-        return { entry: cached, isStale: true };
+        return { entry: fallback, isStale: true };
       }
 
       logger.error({ err, environmentId }, 'Database unavailable and no cached snapshot exists');
@@ -106,15 +153,26 @@ export class SnapshotService {
   public async evaluateContext(
     environmentId: string,
     context: Record<string, unknown>,
-    requestedFlags?: string[]
+    requestedFlags?: string[],
+    recordAnalytics = true
   ) {
-    const { entry } = await this.getSnapshot(environmentId);
-    const parsedPayload = JSON.parse(entry.body) as { version: number; flags: Record<string, FlagDefinition> };
+    const { entry, isStale } = await this.getSnapshot(environmentId);
+    const parsedPayload = JSON.parse(entry.body) as {
+      version: number;
+      flags: Record<string, FlagDefinition>;
+      segments?: Record<string, SegmentDefinition>;
+    };
 
-    const results: Record<string, { value: any; variant: string; reason: any }> = {};
-    const flagsToEval = requestedFlags && requestedFlags.length > 0
-      ? requestedFlags
-      : Object.keys(parsedPayload.flags);
+    const results: Record<string, { value: unknown; variant: string; reason: unknown }> = {};
+    const flagsToEval =
+      requestedFlags && requestedFlags.length > 0 ? requestedFlags : Object.keys(parsedPayload.flags);
+
+    const analyticsEvents: Array<{
+      flagKey: string;
+      variantKey: string;
+      reasonKind: 'OFF' | 'RULE_MATCH' | 'FALLTHROUGH' | 'ERROR' | 'UNKNOWN';
+      count: number;
+    }> = [];
 
     for (const flagKey of flagsToEval) {
       const flag = parsedPayload.flags[flagKey];
@@ -125,17 +183,33 @@ export class SnapshotService {
           reason: { kind: 'ERROR', error: 'FLAG_NOT_FOUND' },
         };
       } else {
-        const evalRes = evaluate(flag, context);
+        const evalRes = evaluate(flag, context, false, parsedPayload.segments);
         results[flagKey] = {
           value: evalRes.value,
           variant: evalRes.variant,
           reason: evalRes.reason,
         };
+        if (recordAnalytics) {
+          analyticsEvents.push({
+            flagKey,
+            variantKey: evalRes.variant || '__default__',
+            reasonKind: evalRes.reason.kind,
+            count: 1,
+          });
+        }
       }
+    }
+
+    if (recordAnalytics && analyticsEvents.length > 0 && !isStale) {
+      // Best-effort recording of genuine remote evaluation counts (never fails client evaluation)
+      analyticsService.ingestEvents(environmentId, analyticsEvents).catch((err) => {
+        logger.warn({ err, environmentId }, 'Failed to record remote evaluation analytics');
+      });
     }
 
     return {
       version: parsedPayload.version,
+      stale: isStale,
       flags: results,
     };
   }

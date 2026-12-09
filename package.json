@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "typecheck": "npm run --workspaces --if-present typecheck",
     "lint": "eslint .",
+    "bench": "node scripts/benchmark.mjs",
     "format:check": "prettier --check .",
     "format": "prettier --write .",
     "dev:api": "npm run --workspace=@switchyard/api dev",

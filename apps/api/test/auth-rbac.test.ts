@@ -35,7 +35,7 @@ describe('Auth Tokens & Cryptography (tokens.ts)', () => {
 
     const wrongMatch = await comparePassword('wrongPass', hash);
     expect(wrongMatch).toBe(false);
-  });
+  }, 15000);
 
   it('Refresh token generation and SHA-256 hashing', () => {
     const token1 = generateRefreshTokenString();

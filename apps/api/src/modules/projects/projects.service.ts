@@ -1,6 +1,7 @@
 import { prisma } from '../../lib/db.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/errors.js';
 import { auditService } from '../audit/audit.service.js';
+import { invalidateSnapshotCache } from '../sdk/snapshotCache.js';
 
 export interface CreateProjectInput {
   key: string;
@@ -85,7 +86,13 @@ export class ProjectsService {
         requestId: reqId,
       });
 
-      return { project, environments };
+      return {
+        project,
+        environments: environments.map((e) => ({
+          ...e,
+          snapshotVersion: Number(e.snapshotVersion),
+        })),
+      };
     });
   }
 
@@ -103,7 +110,13 @@ export class ProjectsService {
       throw new NotFoundError(`Project '${projectKey}' not found`);
     }
 
-    return project;
+    return {
+      ...project,
+      environments: project.environments.map((e) => ({
+        ...e,
+        snapshotVersion: Number(e.snapshotVersion),
+      })),
+    };
   }
 
   public async updateProject(orgId: string, projectKey: string, name: string, actorId: string, reqId?: string) {
@@ -151,6 +164,8 @@ export class ProjectsService {
         name: e.name,
         color: e.color,
         snapshotVersion: Number(e.snapshotVersion),
+        requireApproval: e.requireApproval,
+        requireSelfApprovalBlock: e.requireSelfApprovalBlock,
         apiKeyCount: e._count.apiKeys,
         createdAt: e.createdAt.toISOString(),
       })),
@@ -221,7 +236,10 @@ export class ProjectsService {
         requestId: reqId,
       });
 
-      return env;
+      return {
+        ...env,
+        snapshotVersion: Number(env.snapshotVersion),
+      };
     });
   }
 
@@ -229,7 +247,7 @@ export class ProjectsService {
     orgId: string,
     projectKey: string,
     envKey: string,
-    input: { name?: string; color?: string },
+    input: { name?: string; color?: string; requireApproval?: boolean; requireSelfApprovalBlock?: boolean },
     actorId: string,
     reqId?: string
   ) {
@@ -248,6 +266,10 @@ export class ProjectsService {
         data: {
           ...(input.name && { name: input.name.trim() }),
           ...(input.color && { color: input.color }),
+          ...(input.requireApproval !== undefined && { requireApproval: input.requireApproval }),
+          ...(input.requireSelfApprovalBlock !== undefined && {
+            requireSelfApprovalBlock: input.requireSelfApprovalBlock,
+          }),
         },
       });
 
@@ -259,12 +281,25 @@ export class ProjectsService {
         action: 'environment.updated',
         entityType: 'environment',
         entityId: env.id,
-        before: { name: env.name, color: env.color },
-        after: { name: updated.name, color: updated.color },
+        before: {
+          name: env.name,
+          color: env.color,
+          requireApproval: env.requireApproval,
+          requireSelfApprovalBlock: env.requireSelfApprovalBlock,
+        },
+        after: {
+          name: updated.name,
+          color: updated.color,
+          requireApproval: updated.requireApproval,
+          requireSelfApprovalBlock: updated.requireSelfApprovalBlock,
+        },
         requestId: reqId,
       });
 
-      return updated;
+      return {
+        ...updated,
+        snapshotVersion: Number(updated.snapshotVersion),
+      };
     });
   }
 
@@ -315,6 +350,8 @@ export class ProjectsService {
         requestId: reqId,
       });
     });
+
+    invalidateSnapshotCache(env.id);
   }
 }
 

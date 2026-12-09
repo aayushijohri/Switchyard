@@ -33,19 +33,19 @@ export class AuthService {
     }
 
     const passwordHash = await hashPassword(input.password);
-    const slugBase = input.orgName
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'org';
+    const slugBase =
+      input.orgName
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'org';
     const slug = `${slugBase}-${randomUUID().slice(0, 6)}`;
 
     const refreshTokenPlain = generateRefreshTokenString();
     const refreshTokenHash = hashRefreshToken(refreshTokenPlain);
     const familyId = randomUUID();
-    const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
+    const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
-    // Transactional creation of user, organization, owner membership, default project & environments
     const result = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
@@ -70,7 +70,6 @@ export class AuthService {
         },
       });
 
-      // Default project with development, staging, production
       const project = await tx.project.create({
         data: {
           orgId: organization.id,
@@ -129,12 +128,12 @@ export class AuthService {
       include: {
         memberships: {
           include: { organization: true },
+          orderBy: { createdAt: 'asc' },
           take: 1,
         },
       },
     });
 
-    // Timing-safe response message for invalid credentials
     if (!user) {
       throw new UnauthenticatedError('Incorrect email or password');
     }
@@ -186,71 +185,98 @@ export class AuthService {
     };
   }
 
+  /**
+   * Atomically rotates a refresh token using conditional UPDATE ... WHERE revoked_at IS NULL RETURNING *.
+   * Prevents concurrent refresh races: only one caller can consume a token; reuse revokes the whole family.
+   */
   public async refresh(refreshTokenPlain: string) {
     if (!refreshTokenPlain) {
       throw new UnauthenticatedError('Missing refresh token');
     }
 
     const tokenHash = hashRefreshToken(refreshTokenPlain);
-    const tokenRecord = await prisma.refreshToken.findUnique({
-      where: { tokenHash },
-      include: {
-        user: {
-          include: {
-            memberships: {
-              include: { organization: true },
-              take: 1,
-            },
-          },
+    const nextRefreshTokenPlain = generateRefreshTokenString();
+    const nextTokenHash = hashRefreshToken(nextRefreshTokenPlain);
+    const nextExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+    const outcome = await prisma.$transaction(async (tx) => {
+      const consumed = await tx.$queryRaw<
+        Array<{ id: string; user_id: string; family_id: string; expires_at: Date }>
+      >`
+        UPDATE refresh_tokens
+        SET revoked_at = NOW()
+        WHERE token_hash = ${tokenHash} AND revoked_at IS NULL
+        RETURNING id, user_id, family_id, expires_at;
+      `;
+
+      if (consumed.length === 0) {
+        const existing = await tx.refreshToken.findUnique({
+          where: { tokenHash },
+          select: { id: true, familyId: true, revokedAt: true },
+        });
+
+        if (!existing) {
+          return { status: 'invalid' as const };
+        }
+
+        // Token was already revoked (either previously or by a concurrent winning request):
+        // revoke the entire token family to contain potential token theft.
+        await tx.refreshToken.updateMany({
+          where: { familyId: existing.familyId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+
+        return { status: 'reused' as const };
+      }
+
+      const row = consumed[0]!;
+      if (row.expires_at < new Date()) {
+        return { status: 'expired' as const };
+      }
+
+      const membership = await tx.membership.findFirst({
+        where: { userId: row.user_id },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      if (!membership) {
+        return { status: 'no_membership' as const };
+      }
+
+      await tx.refreshToken.create({
+        data: {
+          userId: row.user_id,
+          tokenHash: nextTokenHash,
+          familyId: row.family_id,
+          expiresAt: nextExpiresAt,
         },
-      },
+      });
+
+      return {
+        status: 'rotated' as const,
+        userId: row.user_id,
+        orgId: membership.orgId,
+        role: membership.role,
+      };
     });
 
-    if (!tokenRecord) {
+    if (outcome.status === 'invalid') {
       throw new UnauthenticatedError('Invalid refresh token');
     }
-
-    // Reuse detection: If token was already revoked, revoke the entire family!
-    if (tokenRecord.revokedAt !== null) {
-      await prisma.refreshToken.updateMany({
-        where: { familyId: tokenRecord.familyId },
-        data: { revokedAt: new Date() },
-      });
+    if (outcome.status === 'reused') {
       throw new UnauthenticatedError('Reused refresh token detected. Session revoked.');
     }
-
-    if (tokenRecord.expiresAt < new Date()) {
+    if (outcome.status === 'expired') {
       throw new UnauthenticatedError('Refresh token expired');
     }
-
-    const membership = tokenRecord.user.memberships[0];
-    if (!membership) {
+    if (outcome.status === 'no_membership') {
       throw new UnauthenticatedError('User has no active organization membership');
     }
 
-    // Rotate token: revoke current, issue new one in same family
-    const nextRefreshTokenPlain = generateRefreshTokenString();
-    const nextTokenHash = hashRefreshToken(nextRefreshTokenPlain);
-
-    await prisma.$transaction([
-      prisma.refreshToken.update({
-        where: { id: tokenRecord.id },
-        data: { revokedAt: new Date() },
-      }),
-      prisma.refreshToken.create({
-        data: {
-          userId: tokenRecord.userId,
-          tokenHash: nextTokenHash,
-          familyId: tokenRecord.familyId,
-          expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-        },
-      }),
-    ]);
-
     const accessToken = signAccessToken({
-      sub: tokenRecord.userId,
-      org: membership.orgId,
-      role: membership.role,
+      sub: outcome.userId,
+      org: outcome.orgId,
+      role: outcome.role,
     });
 
     return {

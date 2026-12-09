@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { NavLink, Outlet, useNavigate, useParams, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import {
+  LayoutDashboard,
   Flag,
   Layers,
   Key,
@@ -11,9 +12,18 @@ import {
   Moon,
   ChevronDown,
   Plus,
-  Compass,
+  ExternalLink,
+  Target,
+  Clock,
+  CheckSquare,
+  ShieldAlert,
+  BarChart3,
+  ArchiveRestore,
+  Menu,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../lib/authContext.js';
+import { DEMO_URL } from '../../lib/env.js';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '../../lib/api.js';
 import { Modal } from '../ui/Modal.js';
@@ -27,13 +37,13 @@ export const AppShell: React.FC = () => {
   const location = useLocation();
 
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectSlug, setProjectSlug] = useState('');
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectError, setProjectError] = useState('');
 
-  // Fetch list of projects
   const { data: projectsData, refetch: refetchProjects } = useQuery({
     queryKey: ['projects'],
     queryFn: () => apiRequest<{ items: any[] }>('/api/projects'),
@@ -41,6 +51,15 @@ export const AppShell: React.FC = () => {
 
   const projects = projectsData?.items || [];
   const activeProject = projects.find((p) => p.key === projectKey) || projects[0];
+  const currentProjectKey = projectKey || activeProject?.key || 'my-first-project';
+
+  const { data: pendingApprovalsData } = useQuery({
+    queryKey: ['approvals', currentProjectKey, 'pending-count'],
+    queryFn: () =>
+      apiRequest<{ items: any[] }>(`/api/projects/${currentProjectKey}/approvals?status=pending`),
+    enabled: Boolean(currentProjectKey),
+  });
+  const pendingApprovalCount = pendingApprovalsData?.items?.length || 0;
 
   const toggleTheme = () => {
     const nextTheme = theme === 'dark' ? 'light' : 'dark';
@@ -61,7 +80,7 @@ export const AppShell: React.FC = () => {
       setIsNewProjectModalOpen(false);
       setProjectName('');
       setProjectSlug('');
-      navigate(`/p/${projectSlug}/flags`);
+      navigate(`/p/${projectSlug}/overview`);
     } catch (err: any) {
       setProjectError(err.message || 'Failed to create project');
     } finally {
@@ -69,169 +88,275 @@ export const AppShell: React.FC = () => {
     }
   };
 
-  const currentProjectKey = projectKey || activeProject?.key || 'my-first-project';
-
-  const navItems = [
-    { label: 'Flags', icon: Flag, path: `/p/${currentProjectKey}/flags` },
-    { label: 'Environments', icon: Layers, path: `/p/${currentProjectKey}/environments` },
-    { label: 'API Keys & SDK', icon: Key, path: `/p/${currentProjectKey}/sdk` },
-    { label: 'Audit Log', icon: History, path: `/p/${currentProjectKey}/audit` },
+  const navGroups = [
+    {
+      label: 'Control Plane',
+      items: [
+        { label: 'Overview', icon: LayoutDashboard, path: `/p/${currentProjectKey}/overview` },
+        { label: 'Feature Flags', icon: Flag, path: `/p/${currentProjectKey}/flags` },
+        { label: 'Segments', icon: Target, path: `/p/${currentProjectKey}/segments` },
+        { label: 'Lifecycle', icon: ArchiveRestore, path: `/p/${currentProjectKey}/lifecycle` },
+      ],
+    },
+    {
+      label: 'Release Safety',
+      items: [
+        {
+          label: 'Approvals',
+          icon: CheckSquare,
+          path: `/p/${currentProjectKey}/approvals`,
+          badge: pendingApprovalCount > 0 ? pendingApprovalCount : undefined,
+        },
+        { label: 'Schedules', icon: Clock, path: `/p/${currentProjectKey}/schedules` },
+        { label: 'Guardrails', icon: ShieldAlert, path: `/p/${currentProjectKey}/guardrails` },
+      ],
+    },
+    {
+      label: 'Runtime & Audit',
+      items: [
+        { label: 'Analytics', icon: BarChart3, path: `/p/${currentProjectKey}/analytics` },
+        { label: 'Environments', icon: Layers, path: `/p/${currentProjectKey}/environments` },
+        { label: 'API Keys & SDK', icon: Key, path: `/p/${currentProjectKey}/sdk` },
+        { label: 'Audit Log', icon: History, path: `/p/${currentProjectKey}/audit` },
+      ],
+    },
   ];
+
+  const pathSection = location.pathname.startsWith('/team')
+    ? 'team'
+    : location.pathname.split('/').slice(3).join(' / ') || 'overview';
+
+  const sidebarContent = (
+    <>
+      <div className="flex-1 overflow-y-auto">
+        {/* Organization Header */}
+        <div className="h-12 border-b border-border flex items-center justify-between gap-2 px-4 pr-10 lg:pr-4">
+          <Link to={`/p/${currentProjectKey}/overview`} className="flex items-center gap-2.5 overflow-hidden">
+            <div className="w-6 h-6 rounded-md bg-[#C5FF45] text-black flex items-center justify-center font-black text-xs flex-shrink-0">
+              S
+            </div>
+            <span className="font-semibold text-xs tracking-tight truncate text-text-1">
+              {organization?.name || 'Switchyard'}
+            </span>
+          </Link>
+          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-bg-2 border border-border text-text-3 flex-shrink-0">
+            {role}
+          </span>
+        </div>
+
+        {/* Project Switcher */}
+        <div className="p-3 border-b border-border">
+          <div className="flex items-center justify-between text-[10px] mb-1.5 text-text-3 font-semibold uppercase tracking-wider">
+            <span>Project</span>
+            <button
+              type="button"
+              onClick={() => setIsNewProjectModalOpen(true)}
+              className="hover:text-text-1 p-0.5 rounded hover:bg-bg-2 transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              title="New Project"
+              aria-label="Create new project"
+            >
+              <Plus size={13} />
+            </button>
+          </div>
+          <div className="relative">
+            <select
+              aria-label="Select active project"
+              value={currentProjectKey}
+              onChange={(e) => {
+                navigate(`/p/${e.target.value}/overview`);
+                setMobileMenuOpen(false);
+              }}
+              className="w-full h-8 pl-2.5 pr-7 bg-bg-2 border border-border rounded-md text-xs text-text-1 font-medium focus:outline-none focus:border-accent appearance-none cursor-pointer"
+            >
+              {projects.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={13} className="absolute right-2.5 top-2.5 text-text-3 pointer-events-none" />
+          </div>
+        </div>
+
+        {/* Grouped Navigation */}
+        <nav className="p-2.5 space-y-4" aria-label="Primary navigation">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-3">
+                {group.label}
+              </div>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = location.pathname.startsWith(item.path);
+                  return (
+                    <NavLink
+                      key={item.label}
+                      to={item.path}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                        isActive
+                          ? 'bg-bg-2 text-text-1 border border-border shadow-xs'
+                          : 'text-text-2 hover:text-text-1 hover:bg-bg-2/50 border border-transparent'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon size={14} className={isActive ? 'text-accent' : 'text-text-3'} />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.badge !== undefined && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                          {item.badge}
+                        </span>
+                      )}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+      </div>
+
+      {/* Bottom Utility Area */}
+      <div className="p-2.5 border-t border-border space-y-1 bg-bg-1">
+        <NavLink
+          to="/team"
+          onClick={() => setMobileMenuOpen(false)}
+          className={({ isActive }) =>
+            `flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+              isActive
+                ? 'bg-bg-2 text-text-1 border border-border'
+                : 'text-text-2 hover:text-text-1 hover:bg-bg-2/50'
+            }`
+          }
+        >
+          <Users size={14} />
+          <span>Team & Roles</span>
+        </NavLink>
+
+        {DEMO_URL && (
+          <a
+            href={DEMO_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium text-accent hover:bg-bg-2/50 transition-colors"
+          >
+            <span>Parcel & Co. Demo</span>
+            <ExternalLink size={12} />
+          </a>
+        )}
+
+        <div className="pt-2 mt-1 border-t border-border flex items-center justify-between px-2 py-1">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="text-text-3 hover:text-text-1 p-1.5 rounded hover:bg-bg-2 transition"
+            title="Toggle color theme"
+            aria-label="Toggle color theme"
+          >
+            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs text-text-2 truncate max-w-[100px]">{user?.name}</span>
+            <button
+              type="button"
+              onClick={logout}
+              className="text-text-3 hover:text-danger p-1.5 rounded hover:bg-bg-2 transition"
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <LogOut size={14} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg-0 text-text-1">
-      {/* Sidebar (232px) */}
-      <aside className="w-[232px] flex-shrink-0 bg-bg-1 border-r border-border flex flex-col justify-between select-none">
-        <div>
-          {/* Organization Switcher */}
-          <div className="h-12 border-b border-border flex items-center justify-between px-4">
-            <div className="flex items-center gap-2 overflow-hidden">
-              <div className="w-6 h-6 rounded bg-accent/20 border border-accent/40 flex items-center justify-center font-bold text-xs text-accent">
-                S
-              </div>
-              <span className="font-semibold text-xs tracking-tight truncate">
-                {organization?.name || 'Switchyard'}
-              </span>
-            </div>
-            <span className="text-[10px] mono px-1.5 py-0.5 rounded bg-bg-2 border border-border text-text-3">
-              {role}
-            </span>
-          </div>
-
-          {/* Project Switcher */}
-          <div className="p-3 border-b border-border">
-            <div className="flex items-center justify-between text-xs mb-1.5 text-text-3 font-medium">
-              <span>PROJECT</span>
-              <button
-                onClick={() => setIsNewProjectModalOpen(true)}
-                className="hover:text-text-1 p-0.5 rounded hover:bg-bg-2 transition"
-                title="New Project"
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-            <div className="relative">
-              <select
-                value={currentProjectKey}
-                onChange={(e) => navigate(`/p/${e.target.value}/flags`)}
-                className="w-full h-8 px-2.5 bg-bg-2 border border-border rounded text-xs text-text-1 focus:outline-none focus:border-accent appearance-none cursor-pointer"
-              >
-                {projects.map((p) => (
-                  <option key={p.key} value={p.key}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown
-                size={14}
-                className="absolute right-2.5 top-2.5 text-text-3 pointer-events-none"
-              />
-            </div>
-          </div>
-
-          {/* Nav Items */}
-          <nav className="p-2 space-y-0.5">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = location.pathname.startsWith(item.path);
-              return (
-                <NavLink
-                  key={item.label}
-                  to={item.path}
-                  className={`flex items-center gap-2.5 px-3 py-2 rounded text-xs font-medium transition-colors ${
-                    isActive
-                      ? 'bg-bg-2 text-text-1 border-l-2 border-accent'
-                      : 'text-text-2 hover:text-text-1 hover:bg-bg-2/50'
-                  }`}
-                >
-                  <Icon size={15} />
-                  <span>{item.label}</span>
-                </NavLink>
-              );
-            })}
-          </nav>
-        </div>
-
-        {/* Bottom Section */}
-        <div className="p-2 border-t border-border space-y-1">
-          <NavLink
-            to="/team"
-            className={({ isActive }) =>
-              `flex items-center gap-2.5 px-3 py-2 rounded text-xs font-medium transition-colors ${
-                isActive ? 'bg-bg-2 text-text-1' : 'text-text-2 hover:text-text-1 hover:bg-bg-2/50'
-              }`
-            }
-          >
-            <Users size={15} />
-            <span>Team & Settings</span>
-          </NavLink>
-
-          <a
-            href="http://localhost:3001"
-            target="_blank"
-            rel="noreferrer"
-            className="flex items-center gap-2.5 px-3 py-2 rounded text-xs font-medium text-cyan-400 hover:text-cyan-300 hover:bg-bg-2/50 transition-colors"
-          >
-            <Compass size={15} />
-            <span>Open Demo Store</span>
-          </a>
-
-          <div className="pt-2 border-t border-border/50 flex items-center justify-between px-3 py-1">
-            <button
-              onClick={toggleTheme}
-              className="text-text-3 hover:text-text-1 p-1 rounded hover:bg-bg-2 transition"
-              title="Toggle theme"
-            >
-              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-text-2 truncate max-w-[90px]">{user?.name}</span>
-              <button
-                onClick={logout}
-                className="text-text-3 hover:text-danger p-1 rounded hover:bg-bg-2 transition"
-                title="Log out"
-              >
-                <LogOut size={15} />
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex w-[240px] flex-shrink-0 bg-bg-1 border-r border-border flex-col justify-between select-none">
+        {sidebarContent}
       </aside>
 
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
-        {/* Header (48px) */}
-        <header className="h-12 border-b border-border bg-bg-1 flex items-center justify-between px-6 flex-shrink-0 select-none">
-          <div className="flex items-center gap-2 text-xs text-text-2 font-mono">
-            <span className="text-text-3">{organization?.name || 'switchyard'}</span>
-            <span>/</span>
-            <span className="text-text-1 font-medium">{currentProjectKey}</span>
-            {location.pathname.includes('/flags') && (
-              <>
-                <span>/</span>
-                <span className="text-accent">flags</span>
-              </>
+      {/* Mobile Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-black/60" onClick={() => setMobileMenuOpen(false)} />
+          <aside className="relative w-[250px] bg-bg-1 border-r border-border flex flex-col justify-between z-10 h-full">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="absolute right-2 top-3 z-20 p-1 text-text-3 hover:text-text-1 rounded hover:bg-bg-2"
+              aria-label="Close navigation"
+            >
+              <X size={16} />
+            </button>
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Viewport */}
+      <div className="flex-1 flex flex-col h-full overflow-hidden min-w-0">
+        {/* Top Bar (48px) */}
+        <header className="h-12 border-b border-border bg-bg-1 flex items-center justify-between px-4 sm:px-6 flex-shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-1.5 rounded border border-border text-text-2 hover:text-text-1"
+              aria-label="Open navigation"
+            >
+              <Menu size={15} />
+            </button>
+            <div className="flex items-center gap-2 text-xs text-text-2 font-mono truncate">
+              <span className="text-text-3 hidden sm:inline">{organization?.slug || 'org'}</span>
+              <span className="hidden sm:inline text-text-3">/</span>
+              <span className="text-text-1 font-medium">{currentProjectKey}</span>
+              <span className="text-text-3">/</span>
+              <span className="text-accent truncate">{pathSection}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {pendingApprovalCount > 0 && (
+              <Link
+                to={`/p/${currentProjectKey}/approvals`}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-400 text-[11px] font-mono hover:bg-amber-500/15 transition"
+              >
+                <CheckSquare size={12} />
+                <span>{pendingApprovalCount} pending approval{pendingApprovalCount > 1 ? 's' : ''}</span>
+              </Link>
             )}
+            <Link
+              to={`/p/${currentProjectKey}/sdk`}
+              className="text-[11px] font-mono px-2.5 py-1 rounded-md bg-bg-2 border border-border text-text-2 hover:text-text-1 transition"
+            >
+              SDK Setup
+            </Link>
           </div>
         </header>
 
-        {/* Page Content */}
-        <main className="flex-1 overflow-y-auto p-6 bg-bg-0">
+        {/* Scrollable Content Canvas */}
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 bg-bg-0">
           <Outlet />
         </main>
       </div>
 
-      {/* New Project Modal */}
+      {/* Create Project Modal */}
       <Modal
         isOpen={isNewProjectModalOpen}
         onClose={() => setIsNewProjectModalOpen(false)}
-        title="Create New Project"
-        description="Projects group feature flags and environments together for one application."
+        title="Create Project"
+        description="Projects isolate flags, targeting segments, environments, and SDK keys for an application."
       >
         <form onSubmit={handleCreateProject} className="space-y-4">
           <Input
             label="Project Name"
-            placeholder="e.g. E-Commerce Web"
+            placeholder="e.g. Checkout Service"
             value={projectName}
             onChange={(e) => {
               setProjectName(e.target.value);
@@ -246,19 +371,18 @@ export const AppShell: React.FC = () => {
           />
           <Input
             label="Project Key (Slug)"
-            placeholder="e.g. ecommerce-web"
+            placeholder="e.g. checkout-service"
             value={projectSlug}
             onChange={(e) => setProjectSlug(e.target.value)}
-            helperText="Immutable lowercase identifier used in API requests and SDK config."
             required
           />
-          {projectError && <p className="text-xs text-danger">{projectError}</p>}
-          <div className="flex justify-end gap-2 pt-2">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={() => setIsNewProjectModalOpen(false)}
-            >
+          {projectError && (
+            <div className="p-2.5 rounded-md bg-danger/10 border border-danger/25 text-danger text-xs">
+              {projectError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <Button type="button" variant="ghost" onClick={() => setIsNewProjectModalOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={creatingProject}>

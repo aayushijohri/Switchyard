@@ -6,7 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { getConfig } from './lib/config.js';
+import { getAllowedOrigins, getConfig, parseTrustProxy } from './lib/config.js';
 import { requestIdMiddleware } from './lib/requestId.js';
 import { errorHandler } from './lib/errorHandler.js';
 import { logger } from './lib/logger.js';
@@ -18,35 +18,68 @@ import { flagsRouter } from './modules/flags/flags.routes.js';
 import { apiKeysRouter } from './modules/apikeys/apikeys.routes.js';
 import { auditRouter } from './modules/audit/audit.routes.js';
 import { sdkRouter } from './modules/sdk/sdk.routes.js';
+import { segmentsRouter } from './modules/segments/segments.routes.js';
+import { approvalsRouter } from './modules/approvals/approvals.routes.js';
+import { schedulesRouter } from './modules/schedules/schedules.routes.js';
+import { guardrailsRouter } from './modules/guardrails/guardrails.routes.js';
+import { analyticsRouter } from './modules/analytics/analytics.routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export function createApp(): Express {
   const app = express();
+  const config = getConfig();
 
-  // Trust proxy for secure cookies and accurate IPs on reverse proxies (e.g. Render)
-  app.set('trust proxy', 1);
+  // Explicit proxy trust configuration matching deployment topology
+  app.set('trust proxy', parseTrustProxy(config.TRUST_PROXY));
 
-  // Security Headers
+  const configuredOrigins = getAllowedOrigins(config.APP_ORIGIN);
+  const connectSources = ["'self'", ...configuredOrigins];
+  if (config.NODE_ENV !== 'production') {
+    connectSources.push('http://localhost:*', 'http://127.0.0.1:*');
+  }
+
+  // Security Headers with practical CSP
   app.use(
     helmet({
-      contentSecurityPolicy: false, // Allows flexible dashboard assets
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          connectSrc: connectSources,
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          frameAncestors: ["'none'"],
+          formAction: ["'self'"],
+        },
+      },
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     })
   );
 
-  // CORS Configuration
-  const config = getConfig();
+  // Strict CORS Configuration for control-plane APIs
   app.use(
     cors({
       origin: (origin, callback) => {
-        // Allow requests with no origin (e.g. mobile apps, curl, server-to-server SDK)
+        // Non-browser requests (server SDKs, curl, supertest) have no Origin header
         if (!origin) return callback(null, true);
-        const allowed = [config.APP_ORIGIN, 'http://localhost:5173', 'http://127.0.0.1:5173'];
-        if (allowed.includes(origin) || origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+
+        if (configuredOrigins.includes(origin)) {
           return callback(null, true);
         }
+
+        // Allow local dev origins only outside production
+        if (
+          config.NODE_ENV !== 'production' &&
+          (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:'))
+        ) {
+          return callback(null, true);
+        }
+
         return callback(null, false);
       },
       credentials: true,
@@ -59,7 +92,7 @@ export function createApp(): Express {
   // JSON Body Parser with 64KB safety limit
   app.use(express.json({ limit: '64kb' }));
 
-  // Request ID middleware
+  // Request ID middleware (validates or generates server-controlled ID)
   app.use(requestIdMiddleware);
 
   // Request logger
@@ -67,7 +100,6 @@ export function createApp(): Express {
     const start = Date.now();
     res.on('finish', () => {
       const duration = Date.now() - start;
-      // Skip logging noise for health checks
       if (req.path === '/healthz' || req.path === '/readyz') return;
       logger.info(
         {
@@ -106,6 +138,11 @@ export function createApp(): Express {
   app.use('/api/org', orgsRouter);
   app.use('/api/projects', projectsRouter);
   app.use('/api/projects/:projectKey/flags', flagsRouter);
+  app.use('/api/projects/:projectKey/segments', segmentsRouter);
+  app.use('/api/projects/:projectKey/approvals', approvalsRouter);
+  app.use('/api/projects/:projectKey/schedules', schedulesRouter);
+  app.use('/api/projects/:projectKey/guardrails', guardrailsRouter);
+  app.use('/api/projects/:projectKey/analytics', analyticsRouter);
   app.use('/api/projects/:projectKey/environments/:envKey/api-keys', apiKeysRouter);
   app.use('/api/audit', auditRouter);
 

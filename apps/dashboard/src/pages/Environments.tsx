@@ -1,15 +1,19 @@
 import React, { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Key } from 'lucide-react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Plus, Key, Lock, ShieldCheck } from 'lucide-react';
+import { useAuth } from '../lib/authContext.js';
 import { apiRequest } from '../lib/api.js';
 import { Button } from '../components/ui/Button.js';
+import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
 import { Input } from '../components/ui/Input.js';
 
 export const EnvironmentsPage: React.FC = () => {
   const { projectKey = 'my-first-project' } = useParams();
+  const { role } = useAuth();
   const queryClient = useQueryClient();
+  const isOwner = role === 'owner';
 
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [name, setName] = useState('');
@@ -17,10 +21,35 @@ export const EnvironmentsPage: React.FC = () => {
   const [color, setColor] = useState('#38BDF8');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [banner, setBanner] = useState<{ type: 'error' | 'success'; msg: string } | null>(null);
 
   const { data, isLoading } = useQuery({
     queryKey: ['environments', projectKey],
     queryFn: () => apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/environments`),
+  });
+
+  const policyMutation = useMutation({
+    mutationFn: async ({
+      envKey,
+      requireApproval,
+      requireSelfApprovalBlock,
+    }: {
+      envKey: string;
+      requireApproval?: boolean;
+      requireSelfApprovalBlock?: boolean;
+    }) => {
+      return await apiRequest(`/api/projects/${projectKey}/environments/${envKey}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ requireApproval, requireSelfApprovalBlock }),
+      });
+    },
+    onSuccess: (_res, vars) => {
+      setBanner({ type: 'success', msg: `Updated approval policy for '${vars.envKey}'.` });
+      queryClient.invalidateQueries({ queryKey: ['environments', projectKey] });
+    },
+    onError: (err: any) => {
+      setBanner({ type: 'error', msg: err.message || 'Failed to update environment policy' });
+    },
   });
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -47,55 +76,117 @@ export const EnvironmentsPage: React.FC = () => {
   const environments = data?.items || [];
 
   return (
-    <div className="space-y-6 max-w-4xl">
-      <div className="flex items-center justify-between">
+    <div className="space-y-6 max-w-6xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-text-1">Environments</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-text-1">Environments & Governance</h1>
           <p className="text-xs text-text-2 mt-0.5">
-            Environments isolate flag configurations and SDK credentials across your deployment pipeline.
+            Isolate flag states, snapshot versions, SDK credentials, and peer-approval rules per environment.
           </p>
         </div>
-        <Button variant="primary" size="sm" onClick={() => setIsAddOpen(true)} className="gap-1.5">
+        <Button variant="primary" size="sm" onClick={() => setIsAddOpen(true)} className="gap-1.5 self-start">
           <Plus size={14} /> Add Environment
         </Button>
       </div>
+
+      {banner && (
+        <div
+          className={`p-3 rounded-lg border text-xs flex items-center justify-between ${
+            banner.type === 'error'
+              ? 'bg-danger/10 border-danger/25 text-danger'
+              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
+          }`}
+        >
+          <span>{banner.msg}</span>
+          <button onClick={() => setBanner(null)} className="underline ml-3">Dismiss</button>
+        </div>
+      )}
 
       <div className="bg-bg-1 border border-border rounded-xl overflow-hidden shadow-sm">
         {isLoading ? (
           <div className="p-8 text-center text-xs text-text-3">Loading environments...</div>
         ) : (
-          <table className="w-full text-left text-xs">
-            <thead className="bg-bg-2/50 border-b border-border text-text-2">
-              <tr>
-                <th className="py-2.5 px-4 font-medium">Environment</th>
-                <th className="py-2.5 px-4 font-medium">Key</th>
-                <th className="py-2.5 px-4 font-medium text-center">Snapshot Version</th>
-                <th className="py-2.5 px-4 font-medium text-center">Active Keys</th>
-                <th className="py-2.5 px-4 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {environments.map((env) => (
-                <tr key={env.id} className="hover:bg-bg-2/30 transition">
-                  <td className="py-3 px-4 font-medium text-text-1 flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: env.color }} />
-                    <span>{env.name}</span>
-                  </td>
-                  <td className="py-3 px-4 font-mono text-text-3">{env.key}</td>
-                  <td className="py-3 px-4 text-center font-mono text-accent">v{env.snapshotVersion}</td>
-                  <td className="py-3 px-4 text-center font-mono text-text-2">{env.apiKeyCount}</td>
-                  <td className="py-3 px-4 text-right">
-                    <Link
-                      to={`/p/${projectKey}/sdk`}
-                      className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
-                    >
-                      <Key size={12} /> Manage Keys
-                    </Link>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-bg-2/60 border-b border-border text-text-2">
+                <tr>
+                  <th className="py-2.5 px-4 font-medium">Environment</th>
+                  <th className="py-2.5 px-3 font-medium">Snapshot</th>
+                  <th className="py-2.5 px-3 font-medium text-center">Active Keys</th>
+                  <th className="py-2.5 px-3 font-medium">Require Approval</th>
+                  <th className="py-2.5 px-3 font-medium">Block Self-Approval</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {environments.map((env) => (
+                  <tr key={env.id} className="hover:bg-bg-2/30 transition">
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center gap-2 font-medium text-text-1">
+                        <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: env.color }} />
+                        <span>{env.name}</span>
+                      </div>
+                      <span className="font-mono text-[11px] text-text-3">{env.key}</span>
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <Badge variant="accent">v{env.snapshotVersion}</Badge>
+                    </td>
+                    <td className="py-3.5 px-3 text-center font-mono text-text-2">{env.apiKeyCount}</td>
+                    <td className="py-3.5 px-3">
+                      <button
+                        type="button"
+                        disabled={!isOwner}
+                        onClick={() =>
+                          policyMutation.mutate({
+                            envKey: env.key,
+                            requireApproval: !env.requireApproval,
+                          })
+                        }
+                        title={isOwner ? 'Toggle approval requirement' : 'Owner role required'}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition disabled:opacity-50 ${
+                          env.requireApproval
+                            ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                            : 'bg-bg-2 border-border text-text-3'
+                        }`}
+                      >
+                        <Lock size={11} />
+                        <span>{env.requireApproval ? 'Required' : 'Off'}</span>
+                      </button>
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <button
+                        type="button"
+                        disabled={!isOwner || !env.requireApproval}
+                        onClick={() =>
+                          policyMutation.mutate({
+                            envKey: env.key,
+                            requireSelfApprovalBlock: !env.requireSelfApprovalBlock,
+                          })
+                        }
+                        title={isOwner ? 'Toggle separation of duties' : 'Owner role required'}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition disabled:opacity-40 ${
+                          env.requireSelfApprovalBlock && env.requireApproval
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                            : 'bg-bg-2 border-border text-text-3'
+                        }`}
+                      >
+                        <ShieldCheck size={11} />
+                        <span>{env.requireSelfApprovalBlock ? 'Enforced' : 'Allowed'}</span>
+                      </button>
+                    </td>
+                    <td className="py-3.5 px-4 text-right">
+                      <Link
+                        to={`/p/${projectKey}/sdk`}
+                        className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
+                      >
+                        <Key size={12} /> Manage Keys
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 

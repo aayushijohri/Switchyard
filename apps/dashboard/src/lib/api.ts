@@ -34,7 +34,7 @@ export function getAccessToken(): string | null {
   return accessToken;
 }
 
-async function performRefresh(): Promise<string | null> {
+export async function performRefresh(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
 
   refreshPromise = (async () => {

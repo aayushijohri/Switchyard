@@ -6,16 +6,84 @@ export interface CachedSnapshotEntry {
   builtAt: number;
 }
 
-const snapshotCache = new Map<string, CachedSnapshotEntry>();
+export const SNAPSHOT_API_CACHE_TTL_MS = 2000;
+const MAX_CACHE_ENTRIES = 2000;
 
-export function getCachedSnapshot(environmentId: string): CachedSnapshotEntry | undefined {
-  return snapshotCache.get(environmentId);
+let cacheTtlOverrideMs: number | null = null;
+
+export function getSnapshotCacheTtlMs(): number {
+  return cacheTtlOverrideMs ?? SNAPSHOT_API_CACHE_TTL_MS;
+}
+
+export function setSnapshotCacheTtlForTest(ttlMs: number | null): void {
+  cacheTtlOverrideMs = ttlMs;
+}
+
+// Keyed by `${environmentId}:v${version}`
+const versionedSnapshotCache = new Map<string, CachedSnapshotEntry>();
+
+// Tracks when this process last verified `snapshotVersion` in PostgreSQL
+const latestVersionCheck = new Map<string, { version: number; checkedAt: number }>();
+
+// Emergency stale fallback per environmentId (only used on transient DB failure)
+const staleFallbackCache = new Map<string, CachedSnapshotEntry>();
+
+function makeVersionKey(environmentId: string, version: number): string {
+  return `${environmentId}:v${version}`;
+}
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) {
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, value);
+}
+
+export function getCachedSnapshot(environmentId: string, version?: number): CachedSnapshotEntry | undefined {
+  if (version !== undefined) {
+    return versionedSnapshotCache.get(makeVersionKey(environmentId, version));
+  }
+  const latest = latestVersionCheck.get(environmentId);
+  if (!latest) return undefined;
+  return versionedSnapshotCache.get(makeVersionKey(environmentId, latest.version));
+}
+
+export function getLatestVersionCheck(environmentId: string): { version: number; checkedAt: number } | undefined {
+  return latestVersionCheck.get(environmentId);
+}
+
+export function setLatestVersionCheck(environmentId: string, version: number, checkedAt: number): void {
+  setBounded(latestVersionCheck, environmentId, { version, checkedAt }, MAX_CACHE_ENTRIES);
+}
+
+export function getStaleFallbackSnapshot(environmentId: string): CachedSnapshotEntry | undefined {
+  return staleFallbackCache.get(environmentId);
 }
 
 export function setCachedSnapshot(environmentId: string, entry: CachedSnapshotEntry): void {
-  snapshotCache.set(environmentId, entry);
+  const versionKey = makeVersionKey(environmentId, entry.version);
+  setBounded(versionedSnapshotCache, versionKey, entry, MAX_CACHE_ENTRIES);
+  setBounded(latestVersionCheck, environmentId, { version: entry.version, checkedAt: entry.builtAt }, MAX_CACHE_ENTRIES);
+  setBounded(staleFallbackCache, environmentId, entry, MAX_CACHE_ENTRIES);
 }
 
 export function invalidateSnapshotCache(environmentId: string): void {
-  snapshotCache.delete(environmentId);
+  latestVersionCheck.delete(environmentId);
+  const prefix = `${environmentId}:v`;
+  for (const key of versionedSnapshotCache.keys()) {
+    if (key.startsWith(prefix)) {
+      versionedSnapshotCache.delete(key);
+    }
+  }
+}
+
+export function clearAllSnapshotCaches(): void {
+  versionedSnapshotCache.clear();
+  latestVersionCheck.clear();
+  staleFallbackCache.clear();
 }

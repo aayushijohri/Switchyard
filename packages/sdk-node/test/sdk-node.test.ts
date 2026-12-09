@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SwitchyardClient } from '../src/client.js';
+import { Poller } from '../src/poller.js';
 import { SnapshotPayload } from '../src/types.js';
 
 describe('Node.js SDK (SwitchyardClient)', () => {
@@ -144,10 +145,15 @@ describe('Node.js SDK (SwitchyardClient)', () => {
       onError: (err) => errors.push(err),
     });
 
-    const success = await client.fetchSnapshot();
-    expect(success).toBe(false);
+    const result = await client.fetchSnapshot();
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe('fatal_error');
+    if (!result.ok && result.status === 'fatal_error') {
+      expect(result.code).toBe('INVALID_KEY');
+    }
     expect(errors.length).toBe(1);
     expect(errors[0].code).toBe('INVALID_KEY');
+    expect(client.getStatus().isReady).toBe(false);
 
     await client.close();
   });
@@ -264,5 +270,166 @@ describe('Node.js SDK (SwitchyardClient)', () => {
     expect(() => client.evaluate('new-checkout', 'not-an-object' as any)).not.toThrow();
 
     await client.close();
+  });
+
+  it('Initial transient failure does NOT mark SDK ready, and waitForReady returns false', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'));
+
+    const errors: Error[] = [];
+    const client = new SwitchyardClient({
+      apiKey: 'sy_srv_test',
+      baseUrl: 'http://localhost:4000',
+      onError: (err) => errors.push(err),
+    });
+
+    const ready = await client.waitForReady({ timeoutMs: 250 });
+    expect(ready).toBe(false);
+    expect(client.getStatus().isReady).toBe(false);
+    expect(client.evaluate('new-checkout', {}, false).reason.error).toBe('NOT_READY');
+    expect(errors.length).toBe(1);
+
+    await client.close();
+  });
+
+  it('Recovers from initial failure when API comes back online during background polling', async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      global.fetch = vi.fn().mockImplementation(async () => {
+        attempt++;
+        if (attempt === 1) {
+          throw new Error('Temporary outage');
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ ETag: '"snap-42"' }),
+          json: async () => mockSnapshot,
+        };
+      });
+
+      const client = new SwitchyardClient({
+        apiKey: 'sy_srv_test',
+        baseUrl: 'http://localhost:4000',
+        pollIntervalMs: 5000,
+      });
+
+      const initialReady = await client.waitForReady({ timeoutMs: 500 });
+      expect(initialReady).toBe(false);
+      expect(client.getStatus().isReady).toBe(false);
+
+      // Advance past initial backoff delay (5000 * 2 + <=1000 jitter = <=11000ms)
+      await vi.advanceTimersByTimeAsync(11500);
+
+      expect(client.getStatus().isReady).toBe(true);
+      expect(client.getStatus().isStale).toBe(false);
+      expect(client.isEnabled('new-checkout', { plan: 'pro' }, false)).toBe(true);
+
+      await client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Respects X-Switchyard-Stale header on both 200 and 304 and clears stale flag on fresh sync', async () => {
+    let call = 0;
+    global.fetch = vi.fn().mockImplementation(async () => {
+      call++;
+      if (call === 1) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ ETag: '"snap-42"', 'X-Switchyard-Stale': 'true' }),
+          json: async () => mockSnapshot,
+        };
+      }
+      if (call === 2) {
+        return {
+          ok: false,
+          status: 304,
+          headers: new Headers({ ETag: '"snap-42"', 'X-Switchyard-Stale': 'true' }),
+        };
+      }
+      return {
+        ok: false,
+        status: 304,
+        headers: new Headers({ ETag: '"snap-42"' }),
+      };
+    });
+
+    const client = new SwitchyardClient({
+      apiKey: 'sy_srv_test',
+      baseUrl: 'http://localhost:4000',
+    });
+
+    await client.waitForReady({ timeoutMs: 1000 });
+    expect(client.getStatus().isReady).toBe(true);
+    expect(client.getStatus().isStale).toBe(true);
+
+    const r2 = await client.fetchSnapshot();
+    expect(r2.ok).toBe(true);
+    if (r2.ok) expect(r2.stale).toBe(true);
+    expect(client.getStatus().isStale).toBe(true);
+
+    const r3 = await client.fetchSnapshot();
+    expect(r3.ok).toBe(true);
+    if (r3.ok) expect(r3.stale).toBe(false);
+    expect(client.getStatus().isStale).toBe(false);
+
+    await client.close();
+  });
+
+  it('Poller applies bounded exponential backoff with jitter on both returned and thrown failures and resets on recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const steps: Array<'ok' | 'retry' | 'throw'> = ['retry', 'throw', 'retry', 'ok', 'ok'];
+      const timestamps: number[] = [];
+      const errors: Error[] = [];
+
+      const poller = new Poller({
+        intervalMs: 1000,
+        maxBackoffMs: 4000,
+        jitterRatio: 0.1,
+        randomFn: () => 0.5, // deterministic midpoint jitter
+        fn: async () => {
+          timestamps.push(Date.now());
+          const action = steps.shift() ?? 'ok';
+          if (action === 'throw') throw new Error('boom');
+          return action;
+        },
+        onError: (e) => errors.push(e),
+      });
+
+      poller.start();
+
+      // Call 1 at t = 1000ms -> returns 'retry' -> consecutiveFailures = 1 -> next delay = min(2000, 4000) + 100 = 2100ms
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(timestamps.length).toBe(1);
+      expect(poller.getFailureCount()).toBe(1);
+
+      // Call 2 at t = 1000 + 2100 = 3100ms -> throws -> consecutiveFailures = 2 -> next delay = min(4000, 4000) + 200 = 4200ms
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(timestamps.length).toBe(2);
+      expect(poller.getFailureCount()).toBe(2);
+      expect(errors.length).toBe(1);
+
+      // Call 3 at t = 3100 + 4200 = 7300ms -> returns 'retry' -> capped at 4000 + 200 = 4200ms
+      await vi.advanceTimersByTimeAsync(4200);
+      expect(timestamps.length).toBe(3);
+      expect(poller.getFailureCount()).toBe(3);
+
+      // Call 4 at t = 7300 + 4200 = 11500ms -> returns 'ok' -> resets consecutiveFailures to 0 -> next at 1000ms
+      await vi.advanceTimersByTimeAsync(4200);
+      expect(timestamps.length).toBe(4);
+      expect(poller.getFailureCount()).toBe(0);
+
+      // Call 5 at t = 11500 + 1000 = 12500ms -> normal interval restored!
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(timestamps.length).toBe(5);
+
+      poller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

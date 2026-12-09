@@ -55,22 +55,24 @@ export class OrgsService {
   }
 
   public async updateMemberRole(orgId: string, memberId: string, newRole: string, actorId: string, reqId?: string) {
-    const member = await prisma.membership.findFirst({
-      where: { id: memberId, orgId },
-    });
-    if (!member) throw new NotFoundError('Member not found');
-
-    // Rule: Cannot demote the last owner
-    if (member.role === 'owner' && newRole !== 'owner') {
-      const ownerCount = await prisma.membership.count({
-        where: { orgId, role: 'owner' },
-      });
-      if (ownerCount <= 1) {
-        throw new ConflictError('Cannot demote the last owner of the organization');
-      }
-    }
-
     return await prisma.$transaction(async (tx) => {
+      // Lock the parent organization row to serialize concurrent owner role mutations
+      await tx.$executeRaw`SELECT id FROM organizations WHERE id = ${orgId}::uuid FOR UPDATE;`;
+
+      const member = await tx.membership.findFirst({
+        where: { id: memberId, orgId },
+      });
+      if (!member) throw new NotFoundError('Member not found');
+
+      if (member.role === 'owner' && newRole !== 'owner') {
+        const ownerCount = await tx.membership.count({
+          where: { orgId, role: 'owner' },
+        });
+        if (ownerCount <= 1) {
+          throw new ConflictError('Cannot demote the last owner of the organization');
+        }
+      }
+
       const updated = await tx.membership.update({
         where: { id: memberId },
         data: { role: newRole },
@@ -92,21 +94,24 @@ export class OrgsService {
   }
 
   public async removeMember(orgId: string, memberId: string, actorId: string, reqId?: string) {
-    const member = await prisma.membership.findFirst({
-      where: { id: memberId, orgId },
-    });
-    if (!member) throw new NotFoundError('Member not found');
-
-    if (member.role === 'owner') {
-      const ownerCount = await prisma.membership.count({
-        where: { orgId, role: 'owner' },
-      });
-      if (ownerCount <= 1) {
-        throw new ConflictError('Cannot remove the last owner of the organization');
-      }
-    }
-
     await prisma.$transaction(async (tx) => {
+      // Lock the parent organization row to serialize concurrent owner removals
+      await tx.$executeRaw`SELECT id FROM organizations WHERE id = ${orgId}::uuid FOR UPDATE;`;
+
+      const member = await tx.membership.findFirst({
+        where: { id: memberId, orgId },
+      });
+      if (!member) throw new NotFoundError('Member not found');
+
+      if (member.role === 'owner') {
+        const ownerCount = await tx.membership.count({
+          where: { orgId, role: 'owner' },
+        });
+        if (ownerCount <= 1) {
+          throw new ConflictError('Cannot remove the last owner of the organization');
+        }
+      }
+
       await tx.membership.delete({
         where: { id: memberId },
       });

@@ -12,9 +12,14 @@ declare global {
   }
 }
 
+const VALID_REQUEST_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+
 export function requestIdMiddleware(req: Request, res: Response, next: NextFunction): void {
-  const incomingId = req.header('X-Request-Id');
-  const reqId = incomingId && incomingId.trim() ? incomingId.trim() : `req_${randomBytes(6).toString('hex')}`;
+  const incomingId = req.header('X-Request-Id')?.trim();
+  const reqId =
+    incomingId && VALID_REQUEST_ID_REGEX.test(incomingId)
+      ? incomingId
+      : `req_${randomBytes(8).toString('hex')}`;
   req.id = reqId;
   res.setHeader('X-Request-Id', reqId);
   next();

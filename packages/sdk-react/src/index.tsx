@@ -1,8 +1,21 @@
-import React, { createContext, useContext, useEffect, useState, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import {
+  canonicalContextKey,
+  EvaluatedFlagEntry,
+  SwitchyardBrowserSession,
+  SwitchyardSessionState,
+} from './session.js';
+
+export { canonicalContextKey, SwitchyardBrowserSession };
+export type { EvaluatedFlagEntry, SwitchyardSessionState };
 
 export interface SwitchyardContextValue {
   isReady: boolean;
-  flags: Record<string, { value: any; variant: string; reason: any }>;
+  isLoading: boolean;
+  isStale: boolean;
+  error: Error | null;
+  version: number | null;
+  flags: Record<string, EvaluatedFlagEntry>;
   clientKey: string;
   baseUrl: string;
   refresh: () => Promise<void>;
@@ -14,6 +27,8 @@ export interface SwitchyardProviderProps {
   clientKey: string;
   baseUrl?: string;
   context?: Record<string, unknown>;
+  pollIntervalMs?: number;
+  requestTimeoutMs?: number;
   children: React.ReactNode;
 }
 
@@ -21,54 +36,55 @@ export const SwitchyardProvider: React.FC<SwitchyardProviderProps> = ({
   clientKey,
   baseUrl = 'http://localhost:4000',
   context = {},
+  pollIntervalMs = 30000,
+  requestTimeoutMs = 5000,
   children,
 }) => {
-  const [flags, setFlags] = useState<Record<string, { value: any; variant: string; reason: any }>>({});
-  const [isReady, setIsReady] = useState(false);
-  const contextStr = JSON.stringify(context);
-  const contextRef = useRef(context);
-  contextRef.current = context;
-
-  const fetchEvaluations = async () => {
-    try {
-      const res = await fetch(`${baseUrl.replace(/\/$/, '')}/sdk/v1/evaluate`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${clientKey}`,
-        },
-        body: JSON.stringify({
-          context: contextRef.current,
-        }),
-      });
-
-      if (!res.ok) return;
-
-      const data = (await res.json()) as { flags?: Record<string, { value: any; variant: string; reason: any }> };
-      if (data && data.flags) {
-        setFlags(data.flags);
-        setIsReady(true);
-      }
-    } catch {
-      // Graceful fallback to cached or default
-    }
-  };
-
-  useEffect(() => {
-    fetchEvaluations();
-    const interval = setInterval(fetchEvaluations, 30000);
-    return () => clearInterval(interval);
-  }, [clientKey, baseUrl, contextStr]);
-
-  const value = useMemo(
-    () => ({
-      isReady,
-      flags,
+  const sessionRef = useRef<SwitchyardBrowserSession | null>(null);
+  if (!sessionRef.current) {
+    sessionRef.current = new SwitchyardBrowserSession({
       clientKey,
       baseUrl,
-      refresh: fetchEvaluations,
+      context,
+      pollIntervalMs,
+      requestTimeoutMs,
+    });
+  }
+  const session = sessionRef.current;
+
+  const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const contextKey = canonicalContextKey(context);
+
+  useEffect(() => {
+    session.start();
+    return () => {
+      session.destroy();
+    };
+  }, [session]);
+
+  useEffect(() => {
+    session.updateConfig({
+      clientKey,
+      baseUrl,
+      context,
+      pollIntervalMs,
+      requestTimeoutMs,
+    });
+  }, [session, clientKey, baseUrl, contextKey, pollIntervalMs, requestTimeoutMs]);
+
+  const value = useMemo<SwitchyardContextValue>(
+    () => ({
+      isReady: state.isReady,
+      isLoading: state.isLoading,
+      isStale: state.isStale,
+      error: state.error,
+      version: state.version,
+      flags: state.flags,
+      clientKey,
+      baseUrl,
+      refresh: () => session.refresh(),
     }),
-    [isReady, flags, clientKey, baseUrl]
+    [state, clientKey, baseUrl, session]
   );
 
   return <SwitchyardContext.Provider value={value}>{children}</SwitchyardContext.Provider>;
@@ -88,5 +104,26 @@ export function useFlag<T = boolean>(flagKey: string, defaultValue: T): T {
     return defaultValue;
   }
   const flagEntry = ctx.flags[flagKey];
-  return flagEntry ? (flagEntry.value as T) : defaultValue;
+  if (!flagEntry || flagEntry.value === undefined) {
+    return defaultValue;
+  }
+  return flagEntry.value as T;
+}
+
+export function useFlagDetail<T = unknown>(
+  flagKey: string,
+  defaultValue: T
+): { value: T; variant: string; reason: unknown; isReady: boolean; isLoading: boolean; isStale: boolean } {
+  const ctx = useSwitchyard();
+  const entry = ctx.isReady ? ctx.flags[flagKey] : undefined;
+  const value = entry && entry.value !== undefined ? (entry.value as T) : defaultValue;
+
+  return {
+    value,
+    variant: entry?.variant ?? '',
+    reason: entry?.reason ?? { kind: 'ERROR', error: ctx.isReady ? 'FLAG_NOT_FOUND' : 'NOT_READY' },
+    isReady: ctx.isReady,
+    isLoading: ctx.isLoading,
+    isStale: ctx.isStale,
+  };
 }

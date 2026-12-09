@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../../lib/auth-middleware.js';
 import { requireRole } from '../../lib/rbac.js';
+import { ForbiddenError } from '../../lib/errors.js';
 import { projectsService } from './projects.service.js';
 
 export const projectsRouter = Router();
@@ -98,7 +99,22 @@ projectsRouter.patch(
   requireRole('editor'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const body = z.object({ name: z.string().min(2).optional(), color: z.string().optional() }).parse(req.body);
+      const body = z
+        .object({
+          name: z.string().min(2).optional(),
+          color: z.string().optional(),
+          requireApproval: z.boolean().optional(),
+          requireSelfApprovalBlock: z.boolean().optional(),
+        })
+        .parse(req.body);
+
+      if (
+        (body.requireApproval !== undefined || body.requireSelfApprovalBlock !== undefined) &&
+        req.role !== 'owner'
+      ) {
+        throw new ForbiddenError('Only organization owners can modify environment approval policies');
+      }
+
       const result = await projectsService.updateEnvironment(
         req.orgId!,
         req.params.projectKey,

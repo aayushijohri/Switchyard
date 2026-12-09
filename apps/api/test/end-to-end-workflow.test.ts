@@ -299,7 +299,7 @@ describe('Genuine End-to-End API and SDK Workflow (19-Step Verification)', () =>
     // Step 14: Refresh the SDK snapshot from real API
     // -------------------------------------------------------------
     const refreshed50 = await client.fetchSnapshot();
-    expect(refreshed50).toBe(true);
+    expect(refreshed50.ok).toBe(true);
 
     // -------------------------------------------------------------
     // Step 15: Verify monotonicity: previously included users remain included
@@ -343,7 +343,7 @@ describe('Genuine End-to-End API and SDK Workflow (19-Step Verification)', () =>
     // Step 17: Verify the kill switch returns the off variation
     // -------------------------------------------------------------
     const refreshedKill = await client.fetchSnapshot();
-    expect(refreshedKill).toBe(true);
+    expect(refreshedKill.ok).toBe(true);
 
     // With kill switch OFF, EVERY user evaluates to false (offVariant) with reason OFF
     for (const userId of testUsers.slice(0, 100)) {

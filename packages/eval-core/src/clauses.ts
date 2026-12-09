@@ -1,120 +1,151 @@
 import { Clause, EvaluationContext } from './types.js';
 
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 /**
- * Resolves dot-path property from object (e.g. "address.country" or "key")
+ * Resolves own-property dot-path value from an object (e.g. "address.country" or "key").
+ * Never traverses prototype-chain or inherited properties.
  */
 export function getAttributeValue(context: EvaluationContext, path: string): unknown {
-  if (!context || typeof context !== 'object') {
+  if (!context || typeof context !== 'object' || typeof path !== 'string' || path.length === 0) {
     return undefined;
   }
 
-  // Direct match first (including 'key')
-  if (path in context) {
-    return context[path];
+  // Direct own-property match first (for keys that literally contain dots)
+  if (!FORBIDDEN_PATH_SEGMENTS.has(path) && hasOwn(context, path)) {
+    return (context as Record<string, unknown>)[path];
   }
 
-  // Nested dot-path traversal
+  // Nested dot-path traversal using own properties only
   const parts = path.split('.');
-  let current: any = context;
+  let current: unknown = context;
   for (const part of parts) {
+    if (!part || FORBIDDEN_PATH_SEGMENTS.has(part)) {
+      return undefined;
+    }
     if (current === null || current === undefined || typeof current !== 'object') {
       return undefined;
     }
-    current = current[part];
+    if (!hasOwn(current, part)) {
+      return undefined;
+    }
+    current = (current as Record<string, unknown>)[part];
   }
   return current;
+}
+
+function parseFiniteTargetNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : null;
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 /**
  * Evaluates whether a single targeting clause matches the evaluation context.
  */
 export function matchClause(clause: Clause, context: EvaluationContext): boolean {
+  if (!clause || typeof clause !== 'object' || typeof clause.attribute !== 'string') {
+    return false;
+  }
+
   const { attribute, operator, values } = clause;
+  const safeValues = Array.isArray(values) ? values : [];
   const actualValue = getAttributeValue(context, attribute);
 
   // Special operator: 'exists'
   if (operator === 'exists') {
-    const shouldExist = values.length === 0 || values[0] !== false;
+    const shouldExist = safeValues.length === 0 || safeValues[0] !== false;
     const doesExist = actualValue !== undefined && actualValue !== null;
     return shouldExist ? doesExist : !doesExist;
   }
 
-  // Rule: If attribute is missing from context, clause is FALSE for all other operators
+  // Rule: If attribute is missing or null from context, clause is FALSE for all other operators
   if (actualValue === undefined || actualValue === null) {
+    return false;
+  }
+
+  if (safeValues.length === 0) {
     return false;
   }
 
   switch (operator) {
     case 'eq': {
-      return values.some((val) => actualValue === val);
+      return safeValues.some((val) => actualValue === val);
     }
 
     case 'neq': {
-      // Must be present (checked above) and not equal to any value in clause
-      return values.every((val) => actualValue !== val);
+      return safeValues.every((val) => actualValue !== val);
     }
 
     case 'in': {
       if (Array.isArray(actualValue)) {
-        // If context value is array, matches if any element matches
-        return actualValue.some((item) => values.includes(item));
+        return actualValue.some((item) => safeValues.includes(item));
       }
-      return values.includes(actualValue);
+      return safeValues.includes(actualValue);
     }
 
     case 'notIn': {
       if (Array.isArray(actualValue)) {
-        return !actualValue.some((item) => values.includes(item));
+        return !actualValue.some((item) => safeValues.includes(item));
       }
-      return !values.includes(actualValue);
+      return !safeValues.includes(actualValue);
     }
 
     case 'contains': {
       if (typeof actualValue === 'string') {
-        return values.some((val) => typeof val === 'string' && actualValue.includes(val));
+        return safeValues.some((val) => typeof val === 'string' && actualValue.includes(val));
       }
       return false;
     }
 
     case 'startsWith': {
       if (typeof actualValue === 'string') {
-        return values.some((val) => typeof val === 'string' && actualValue.startsWith(val));
+        return safeValues.some((val) => typeof val === 'string' && actualValue.startsWith(val));
       }
       return false;
     }
 
     case 'endsWith': {
       if (typeof actualValue === 'string') {
-        return values.some((val) => typeof val === 'string' && actualValue.endsWith(val));
+        return safeValues.some((val) => typeof val === 'string' && actualValue.endsWith(val));
       }
       return false;
     }
 
     case 'gt': {
-      if (typeof actualValue !== 'number' || isNaN(actualValue)) return false;
-      const target = Number(values[0]);
-      if (isNaN(target)) return false;
+      if (typeof actualValue !== 'number' || !Number.isFinite(actualValue)) return false;
+      const target = parseFiniteTargetNumber(safeValues[0]);
+      if (target === null) return false;
       return actualValue > target;
     }
 
     case 'gte': {
-      if (typeof actualValue !== 'number' || isNaN(actualValue)) return false;
-      const target = Number(values[0]);
-      if (isNaN(target)) return false;
+      if (typeof actualValue !== 'number' || !Number.isFinite(actualValue)) return false;
+      const target = parseFiniteTargetNumber(safeValues[0]);
+      if (target === null) return false;
       return actualValue >= target;
     }
 
     case 'lt': {
-      if (typeof actualValue !== 'number' || isNaN(actualValue)) return false;
-      const target = Number(values[0]);
-      if (isNaN(target)) return false;
+      if (typeof actualValue !== 'number' || !Number.isFinite(actualValue)) return false;
+      const target = parseFiniteTargetNumber(safeValues[0]);
+      if (target === null) return false;
       return actualValue < target;
     }
 
     case 'lte': {
-      if (typeof actualValue !== 'number' || isNaN(actualValue)) return false;
-      const target = Number(values[0]);
-      if (isNaN(target)) return false;
+      if (typeof actualValue !== 'number' || !Number.isFinite(actualValue)) return false;
+      const target = parseFiniteTargetNumber(safeValues[0]);
+      if (target === null) return false;
       return actualValue <= target;
     }
 

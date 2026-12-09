@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '../lib/authContext.js';
 import { Input } from '../components/ui/Input.js';
 import { Button } from '../components/ui/Button.js';
@@ -27,7 +28,7 @@ export const SignupPage: React.FC = () => {
 
     try {
       await signup({ name, email, password, orgName });
-      navigate('/p/my-first-project/flags');
+      navigate('/p/my-first-project/overview');
     } catch (err: any) {
       setError(err.message || 'Failed to create account');
     } finally {
@@ -36,64 +37,79 @@ export const SignupPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-bg-0 flex items-center justify-center p-4">
-      <div className="w-full max-w-sm bg-bg-1 border border-border rounded-xl p-6 shadow-xl space-y-6">
-        <div className="text-center space-y-1">
-          <div className="w-9 h-9 rounded bg-accent/20 border border-accent/40 flex items-center justify-center font-bold text-accent mx-auto mb-2 text-lg">
-            S
+    <div className="min-h-screen bg-bg-0 flex flex-col items-center justify-center p-4">
+      <div className="w-full max-w-sm space-y-5">
+        <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-text-3 hover:text-text-1 transition">
+          <ArrowLeft size={13} /> Back to Switchyard
+        </Link>
+
+        <div className="bg-bg-1 border border-border rounded-xl p-6 shadow-xl space-y-6">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2.5 mb-3">
+              <div className="w-7 h-7 rounded-md bg-[#C5FF45] text-black flex items-center justify-center font-black text-sm">
+                S
+              </div>
+              <span className="font-bold text-sm text-text-1 tracking-tight">Switchyard</span>
+            </div>
+            <h1 className="text-lg font-semibold text-text-1 tracking-tight">Create Organization</h1>
+            <p className="text-xs text-text-2">
+              Provision your multi-tenant workspace with Development, Staging, and Production environments.
+            </p>
           </div>
-          <h2 className="text-lg font-semibold text-text-1">Create your Switchyard account</h2>
-          <p className="text-xs text-text-2">Setup your organization and default environments</p>
+
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <Input
+              label="Full Name"
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Alex Rivera"
+              required
+            />
+            <Input
+              label="Work Email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="alex@company.com"
+              required
+            />
+            <Input
+              label="Organization Name"
+              type="text"
+              value={orgName}
+              onChange={(e) => setOrgName(e.target.value)}
+              placeholder="Parcel & Co."
+              helperText="Creates your isolated tenant and starter project."
+              required
+            />
+            <Input
+              label="Password (min 10 characters)"
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••••••"
+              required
+            />
+
+            {error && (
+              <div className="p-2.5 rounded-md bg-danger/10 border border-danger/25 text-danger text-xs">
+                {error}
+              </div>
+            )}
+
+            <Button type="submit" variant="primary" className="w-full" loading={loading}>
+              Create Organization & Account
+            </Button>
+          </form>
+
+          <p className="text-center text-xs text-text-3 pt-2 border-t border-border">
+            Already have an account?{' '}
+            <Link to="/login" className="text-accent hover:underline font-medium">
+              Sign in
+            </Link>
+          </p>
         </div>
-
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          <Input
-            label="Your Name"
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Aayushi Johri"
-            required
-          />
-          <Input
-            label="Work Email"
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="aayu@company.com"
-            required
-          />
-          <Input
-            label="Organization Name"
-            type="text"
-            value={orgName}
-            onChange={(e) => setOrgName(e.target.value)}
-            placeholder="Acme Labs"
-            helperText="Creates your dedicated tenant with development, staging & production"
-            required
-          />
-          <Input
-            label="Password (min 10 characters)"
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••••••"
-            required
-          />
-
-          {error && <div className="p-2.5 rounded bg-danger/10 border border-danger/20 text-danger text-xs">{error}</div>}
-
-          <Button type="submit" variant="primary" className="w-full" loading={loading}>
-            Create Organization & Account
-          </Button>
-        </form>
-
-        <p className="text-center text-xs text-text-3">
-          Already have an account?{' '}
-          <Link to="/login" className="text-accent hover:underline">
-            Sign in
-          </Link>
-        </p>
       </div>
     </div>
   );

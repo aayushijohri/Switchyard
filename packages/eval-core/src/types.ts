@@ -12,7 +12,9 @@ export type Operator =
   | 'gte'
   | 'lt'
   | 'lte'
-  | 'exists';
+  | 'exists'
+  | 'segmentMatch'
+  | 'segmentNotMatch';
 
 export interface Clause {
   attribute: string;
@@ -35,6 +37,18 @@ export interface Rule {
   enabled: boolean;
   clauses: Clause[];
   serve: ServeAction;
+}
+
+export interface SegmentRule {
+  id: string;
+  clauses: Clause[];
+}
+
+export interface SegmentDefinition {
+  key: string;
+  includedKeys?: string[];
+  excludedKeys?: string[];
+  rules: SegmentRule[];
 }
 
 export interface FlagEnvironmentConfigData {

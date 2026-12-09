@@ -11,11 +11,11 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'secondary', size = 'md', loading, disabled, children, ...props }, ref) => {
     const base =
-      'inline-flex items-center justify-center font-medium rounded transition-colors focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2 focus:ring-offset-bg-0 disabled:opacity-40 disabled:cursor-not-allowed select-none';
+      'inline-flex items-center justify-center font-medium rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg-0 disabled:opacity-40 disabled:cursor-not-allowed select-none';
 
     const variants = {
-      primary: 'bg-accent hover:bg-accent/90 text-black font-semibold shadow-sm',
-      secondary: 'bg-bg-2 hover:bg-bg-2/80 text-text-1 border border-border hover:border-border-strong',
+      primary: 'bg-accent hover:bg-accent/90 text-slate-950 font-semibold shadow-sm',
+      secondary: 'bg-bg-2 hover:bg-bg-3 text-text-1 border border-border hover:border-border-strong',
       ghost: 'bg-transparent hover:bg-bg-2 text-text-2 hover:text-text-1',
       danger: 'bg-danger hover:bg-danger/90 text-white font-medium',
     };
@@ -33,7 +33,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         {...props}
       >
         {loading ? (
-          <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin mr-1.5" />
+          <span className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin mr-1.5" />
         ) : null}
         {children}
       </button>

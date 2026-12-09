@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { bucket } from '../src/bucket.js';
 import { matchClause, getAttributeValue } from '../src/clauses.js';
-import { evaluate, resolveRollout } from '../src/evaluate.js';
-import { FlagDefinition } from '../src/types.js';
-import { FlagEnvironmentConfigSchema } from '../src/schema.js';
+import { evaluate, evaluateSegment, resolveRollout } from '../src/evaluate.js';
+import { FlagDefinition, SegmentDefinition } from '../src/types.js';
+import { FlagEnvironmentConfigSchema, SegmentInputSchema } from '../src/schema.js';
 
 describe('Deterministic Bucketing (bucket.ts)', () => {
   it('1. Same (salt, key) always returns identical bucket (determinism across 1000 runs)', () => {
@@ -455,5 +455,213 @@ describe('Evaluation Engine (evaluate.ts)', () => {
     };
 
     expect(evaluate(jsonFlag, {}).value).toEqual({ method: 'air', fee: 20 });
+  });
+
+  it('22. JSON null variant value is preserved and NOT replaced by defaultValue', () => {
+    const nullFlag: FlagDefinition = {
+      key: 'optional-banner',
+      kind: 'json',
+      salt: 'null-salt',
+      enabled: true,
+      offVariant: 'none',
+      variants: [
+        { key: 'none', value: null },
+        { key: 'promo', value: { title: 'Sale' } },
+      ],
+      rules: [],
+      fallthrough: { type: 'variant', variant: 'none' },
+    };
+
+    const fallthroughRes = evaluate(nullFlag, { key: 'u1' }, { title: 'Fallback' });
+    expect(fallthroughRes.variant).toBe('none');
+    expect(fallthroughRes.value).toBeNull();
+    expect(fallthroughRes.reason.kind).toBe('FALLTHROUGH');
+
+    const offFlag: FlagDefinition = { ...nullFlag, enabled: false };
+    const offRes = evaluate(offFlag, { key: 'u1' }, { title: 'Fallback' });
+    expect(offRes.variant).toBe('none');
+    expect(offRes.value).toBeNull();
+    expect(offRes.reason.kind).toBe('OFF');
+  });
+
+  it('23-24. Own-property traversal blocks inherited and prototype-chain properties', () => {
+    const proto = { role: 'admin', nested: { secret: 'leaked' } };
+    const inheritedCtx = Object.create(proto);
+    inheritedCtx.plan = 'free';
+
+    expect(getAttributeValue(inheritedCtx, 'role')).toBeUndefined();
+    expect(getAttributeValue(inheritedCtx, 'nested.secret')).toBeUndefined();
+    expect(getAttributeValue(inheritedCtx, 'toString')).toBeUndefined();
+    expect(getAttributeValue(inheritedCtx, 'constructor')).toBeUndefined();
+    expect(getAttributeValue(inheritedCtx, '__proto__')).toBeUndefined();
+    expect(getAttributeValue(inheritedCtx, 'plan')).toBe('free');
+
+    expect(matchClause({ attribute: 'role', operator: 'eq', values: ['admin'] }, inheritedCtx)).toBe(false);
+    expect(matchClause({ attribute: 'constructor', operator: 'exists', values: [true] }, inheritedCtx)).toBe(false);
+  });
+
+  it('25-26. Non-scalar object bucketing identity is rejected instead of colliding on [object Object]', () => {
+    const rolloutFlag: FlagDefinition = {
+      ...baseBooleanFlag,
+      fallthrough: {
+        type: 'rollout',
+        bucketBy: 'key',
+        variations: [
+          { variant: 'true', weight: 5000 },
+          { variant: 'false', weight: 5000 },
+        ],
+      },
+    };
+
+    const objRes = evaluate(rolloutFlag, { key: { id: 'a' } as any }, false);
+    expect(objRes.reason.kind).toBe('ERROR');
+    expect(objRes.reason.error).toBe('TYPE_MISMATCH');
+    expect(objRes.value).toBe(false);
+
+    const arrRes = evaluate(rolloutFlag, { key: ['a'] as any }, false);
+    expect(arrRes.reason.kind).toBe('ERROR');
+    expect(arrRes.reason.error).toBe('TYPE_MISMATCH');
+
+    const nanRes = evaluate(rolloutFlag, { key: Number.NaN as any }, false);
+    expect(nanRes.reason.kind).toBe('ERROR');
+    expect(nanRes.reason.error).toBe('TYPE_MISMATCH');
+
+    // Finite numeric scalar works cleanly and deterministically
+    const numRes = evaluate(rolloutFlag, { key: 12345 as any }, false);
+    expect(numRes.reason.kind).toBe('FALLTHROUGH');
+  });
+
+  it('28. Stable test vectors, malformed rules, empty configuration, rollout totals, and invalid variant references', () => {
+    // Stable SHA-256 test vectors (pinned exact bucket numbers)
+    expect(bucket('k9x2q7mf', 'user-123')).toBe(bucket('k9x2q7mf', 'user-123'));
+    const pinnedBucket = bucket('switchyard-vector-salt', 'alice@example.com');
+    expect(pinnedBucket).toBe(2136);
+    expect(bucket('switchyard-vector-salt', 'bob@example.com')).toBe(bucket('switchyard-vector-salt', 'bob@example.com'));
+
+    // Invalid variant reference in fallthrough returns MALFORMED_FLAG + defaultValue
+    const badVariantFlag: FlagDefinition = {
+      ...baseBooleanFlag,
+      rules: [],
+      fallthrough: { type: 'variant', variant: 'nonexistent-variant' },
+    };
+    const badVariantRes = evaluate(badVariantFlag, { key: 'u1' }, 'safe-default');
+    expect(badVariantRes.reason.kind).toBe('ERROR');
+    expect(badVariantRes.reason.error).toBe('MALFORMED_FLAG');
+    expect(badVariantRes.value).toBe('safe-default');
+
+    // Invalid rollout total (< 10000) returns MALFORMED_FLAG
+    const badRolloutFlag: FlagDefinition = {
+      ...baseBooleanFlag,
+      rules: [],
+      fallthrough: {
+        type: 'rollout',
+        bucketBy: 'key',
+        variations: [
+          { variant: 'true', weight: 2000 },
+          { variant: 'false', weight: 2000 },
+        ],
+      },
+    };
+    const badRolloutRes = evaluate(badRolloutFlag, { key: 'u1' }, false);
+    expect(badRolloutRes.reason.kind).toBe('ERROR');
+    expect(badRolloutRes.reason.error).toBe('MALFORMED_FLAG');
+
+    // Empty configuration / missing variants
+    const emptyFlag = {
+      key: 'empty',
+      kind: 'boolean',
+      salt: 'abc',
+      enabled: true,
+    } as unknown as FlagDefinition;
+    const emptyRes = evaluate(emptyFlag, { key: 'u1' }, 'fallback');
+    expect(emptyRes.reason.kind).toBe('ERROR');
+    expect(emptyRes.reason.error).toBe('MALFORMED_FLAG');
+    expect(emptyRes.value).toBe('fallback');
+
+    // Malformed rule in array does not crash evaluation
+    const malformedRuleFlag: FlagDefinition = {
+      ...baseBooleanFlag,
+      rules: [
+        null as any,
+        { id: 'bad', enabled: true, clauses: [], serve: null as any },
+      ],
+      fallthrough: { type: 'variant', variant: 'true' },
+    };
+    const malformedRuleRes = evaluate(malformedRuleFlag, { key: 'u1' }, false);
+    expect(malformedRuleRes.variant).toBe('true');
+    expect(malformedRuleRes.value).toBe(true);
+  });
+
+  it('Reusable targeting segments: inclusion, exclusion precedence, nested rules, and invalid segment reference handling', () => {
+    const betaSegment: SegmentDefinition = {
+      key: 'beta-cohorts',
+      includedKeys: ['vip-override'],
+      excludedKeys: ['vip-override', 'blocked-user'],
+      rules: [
+        {
+          id: 'seg-r1',
+          clauses: [
+            { attribute: 'plan', operator: 'eq', values: ['pro'] },
+            { attribute: 'country', operator: 'in', values: ['IN', 'US'] },
+          ],
+        },
+        {
+          id: 'seg-r2',
+          clauses: [{ attribute: 'email', operator: 'endsWith', values: ['@switchyard.dev'] }],
+        },
+      ],
+    };
+
+    // Exclusion beats inclusion and matching rules (conflicting conditions deterministic!)
+    expect(evaluateSegment(betaSegment, { key: 'vip-override', plan: 'pro', country: 'US' })).toBe(false);
+    expect(evaluateSegment(betaSegment, { key: 'blocked-user', email: 'a@switchyard.dev' })).toBe(false);
+    // Matching rule 1 (AND clauses)
+    expect(evaluateSegment(betaSegment, { key: 'u1', plan: 'pro', country: 'IN' })).toBe(true);
+    // Matching rule 2 (OR across rules)
+    expect(evaluateSegment(betaSegment, { key: 'u2', plan: 'free', email: 'dev@switchyard.dev' })).toBe(true);
+    // Partial rule 1 does not match
+    expect(evaluateSegment(betaSegment, { key: 'u3', plan: 'pro', country: 'FR' })).toBe(false);
+
+    const segmentsMap = { 'beta-cohorts': betaSegment };
+
+    const segFlag: FlagDefinition = {
+      ...baseBooleanFlag,
+      rules: [
+        {
+          id: 'rule_seg',
+          enabled: true,
+          clauses: [{ attribute: 'segment', operator: 'segmentMatch', values: ['beta-cohorts'] }],
+          serve: { type: 'variant', variant: 'true' },
+        },
+      ],
+    };
+
+    expect(evaluate(segFlag, { key: 'u1', plan: 'pro', country: 'IN' }, false, segmentsMap).variant).toBe('true');
+    expect(evaluate(segFlag, { key: 'u3', plan: 'pro', country: 'FR' }, false, segmentsMap).variant).toBe('false');
+
+    // Invalid/missing segment reference returns MALFORMED_FLAG + safe offVariant
+    const brokenSegFlag: FlagDefinition = {
+      ...baseBooleanFlag,
+      rules: [
+        {
+          id: 'rule_broken_seg',
+          enabled: true,
+          clauses: [{ attribute: 'segment', operator: 'segmentMatch', values: ['nonexistent-seg'] }],
+          serve: { type: 'variant', variant: 'true' },
+        },
+      ],
+    };
+    const brokenRes = evaluate(brokenSegFlag, { key: 'u1' }, false, segmentsMap);
+    expect(brokenRes.reason.kind).toBe('ERROR');
+    expect(brokenRes.reason.error).toBe('MALFORMED_FLAG');
+    expect(brokenRes.value).toBe(false);
+
+    // Schema forbids segments referencing other segments
+    const cyclicAttempt = SegmentInputSchema.safeParse({
+      key: 'cyclic-seg',
+      name: 'Cyclic',
+      rules: [{ id: 'r1', clauses: [{ attribute: 'segment', operator: 'segmentMatch', values: ['other'] }] }],
+    });
+    expect(cyclicAttempt.success).toBe(false);
   });
 });

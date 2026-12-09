@@ -1,0 +1,510 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { AddressInfo } from 'node:net';
+import { Server } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { createApp } from '../src/app.js';
+import { prisma } from '../src/lib/db.js';
+import { authService } from '../src/modules/auth/auth.service.js';
+import { approvalsService } from '../src/modules/approvals/approvals.service.js';
+import { schedulesService } from '../src/modules/schedules/schedules.service.js';
+import { buildLatencyHistogram, computeQuantileFromSketches } from '../src/modules/guardrails/guardrails.service.js';
+
+describe('Final Quality Pass — Analytics Security, Guardrails, Approvals, Schedules & Pagination', () => {
+  let server: Server;
+  let baseUrl: string;
+  const createdOrgIds: string[] = [];
+  const createdUserIds: string[] = [];
+
+  beforeAll(async () => {
+    const app = createApp();
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as AddressInfo;
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  afterAll(async () => {
+    for (const orgId of createdOrgIds) {
+      await prisma.telemetrySample.deleteMany({ where: { environment: { project: { orgId } } } });
+      await prisma.analyticsIngestionBatch.deleteMany({ where: { environment: { project: { orgId } } } });
+      await prisma.evaluationCount.deleteMany({ where: { environment: { project: { orgId } } } });
+      await prisma.rolloutGuardrail.deleteMany({ where: { project: { orgId } } });
+      await prisma.scheduledChange.deleteMany({ where: { orgId } });
+      await prisma.approvalRequest.deleteMany({ where: { orgId } });
+      await prisma.segment.deleteMany({ where: { project: { orgId } } });
+      await prisma.flagConfigRevision.deleteMany({ where: { flagEnvConfig: { flag: { project: { orgId } } } } });
+      await prisma.flagEnvironmentConfig.deleteMany({ where: { flag: { project: { orgId } } } });
+      await prisma.flag.deleteMany({ where: { project: { orgId } } });
+      await prisma.apiKey.deleteMany({ where: { environment: { project: { orgId } } } });
+      await prisma.auditLog.deleteMany({ where: { orgId } });
+      await prisma.environment.deleteMany({ where: { project: { orgId } } });
+      await prisma.project.deleteMany({ where: { orgId } });
+      await prisma.membership.deleteMany({ where: { orgId } });
+      await prisma.organization.deleteMany({ where: { id: orgId } });
+    }
+    for (const userId of createdUserIds) {
+      await prisma.refreshToken.deleteMany({ where: { userId } });
+      await prisma.user.deleteMany({ where: { id: userId } });
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  async function setupProjectWithFlags(flagKeys: string[]) {
+    const signup = await authService.signup({
+      name: 'Hardening Owner',
+      email: `hard-${randomUUID().slice(0, 8)}@example.com`,
+      password: 'StrongPassword123!',
+      orgName: 'Hardening Org',
+    });
+    createdOrgIds.push(signup.organization.id);
+    createdUserIds.push(signup.user.id);
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${signup.accessToken}` };
+
+    for (const key of flagKeys) {
+      await fetch(`${baseUrl}/api/projects/my-first-project/flags`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          key,
+          name: `Flag ${key}`,
+          kind: 'boolean',
+          variants: [
+            { key: 'true', value: true },
+            { key: 'false', value: false },
+          ],
+        }),
+      });
+    }
+
+    const srvRes = await fetch(`${baseUrl}/api/projects/my-first-project/environments/production/api-keys`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Server Key', type: 'server' }),
+    });
+    const cliRes = await fetch(`${baseUrl}/api/projects/my-first-project/environments/production/api-keys`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Client Key', type: 'client' }),
+    });
+    const serverKey = ((await srvRes.json()) as any).key as string;
+    const clientKey = ((await cliRes.json()) as any).key as string;
+
+    return { signup, headers, serverKey, clientKey };
+  }
+
+  it('1. Analytics security: rejects client keys, excessive counts & future timestamps, enforces batchId idempotency, keeps remote React eval counting working', async () => {
+    const { headers, serverKey, clientKey } = await setupProjectWithFlags(['checkout-analytics']);
+
+    // Client key MUST be rejected on POST /sdk/v1/events (browser cannot fabricate analytics)
+    const cliIngest = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${clientKey}` },
+      body: JSON.stringify({
+        batchId: 'cli-batch-001',
+        events: [{ flagKey: 'checkout-analytics', variantKey: 'true', reasonKind: 'FALLTHROUGH', count: 500 }],
+      }),
+    });
+    expect(cliIngest.status).toBe(403);
+
+    // Server key rejecting future timestamp (> 5 mins ahead)
+    const futureRes = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        batchId: 'srv-future-001',
+        events: [
+          {
+            flagKey: 'checkout-analytics',
+            variantKey: 'true',
+            reasonKind: 'FALLTHROUGH',
+            hourBucket: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+            count: 5,
+          },
+        ],
+      }),
+    });
+    expect(futureRes.status).toBe(422);
+
+    // Server key rejecting excessive count (> 100,000)
+    const excessRes = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        batchId: 'srv-excess-001',
+        events: [{ flagKey: 'checkout-analytics', variantKey: 'true', reasonKind: 'FALLTHROUGH', count: 250_000 }],
+      }),
+    });
+    expect(excessRes.status).toBe(422);
+
+    // Valid idempotent server batch
+    const batchPayload = {
+      batchId: `srv-idem-${randomUUID().slice(0, 8)}`,
+      events: [{ flagKey: 'checkout-analytics', variantKey: 'false', reasonKind: 'OFF', count: 12 }],
+    };
+    const ok1 = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify(batchPayload),
+    });
+    expect(ok1.status).toBe(202);
+    expect(((await ok1.json()) as any).accepted).toBe(12);
+
+    // Retrying same batchId MUST NOT duplicate counts
+    const ok2 = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify(batchPayload),
+    });
+    expect(ok2.status).toBe(200);
+    expect(((await ok2.json()) as any).duplicate).toBe(true);
+
+    // Client key remote evaluation (/sdk/v1/evaluate) still counts server-side cleanly
+    const evalRes = await fetch(`${baseUrl}/sdk/v1/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${clientKey}` },
+      body: JSON.stringify({ context: { key: 'browser-user-1' } }),
+    });
+    expect(evalRes.status).toBe(200);
+
+    // Wait briefly for fire-and-forget remote eval recording, then check DB-aggregated analytics = 12 + 1 = 13
+    await new Promise((r) => setTimeout(r, 200));
+    const aggRes = await fetch(`${baseUrl}/api/projects/my-first-project/analytics?hours=24`, { headers });
+    expect(aggRes.status).toBe(200);
+    const agg = (await aggRes.json()) as any;
+    expect(agg.totalEvaluations).toBe(13);
+  }, 25000);
+
+  it('2 & 3. Guardrail DDSketch p95 math, window guards, single-fire atomic lifecycle, system audit actor & explicit rearm', async () => {
+    const { signup, headers, serverKey } = await setupProjectWithFlags(['latency-guarded']);
+
+    // Pure DDSketch mathematical check: merging bimodal latency batches gives exact combined p95, NOT average of window p95s
+    // Window A: 80 samples at 10ms (p95 = 10ms)
+    // Window B: 20 samples at 500ms (p95 = 500ms)
+    // Weighted average of p95s would wrongly report: 0.8*10 + 0.2*500 = 108ms!
+    // Actual combined 95th percentile of 100 samples is index 95 -> cleanly ~500ms!
+    const sketchA = buildLatencyHistogram(Array(80).fill(10));
+    const sketchB = buildLatencyHistogram(Array(20).fill(500));
+    const mergedP95 = computeQuantileFromSketches([sketchA, sketchB], 0.95);
+    expect(mergedP95.totalSamples).toBe(100);
+    expect(mergedP95.value).toBeGreaterThan(480);
+
+    // Enable flag in production
+    await fetch(`${baseUrl}/api/projects/my-first-project/flags/latency-guarded/environments/production/toggle`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ expectedVersion: 1, enabled: true }),
+    });
+
+    // Create p95 guardrail threshold > 200ms, minSampleSize=50
+    const grRes = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        flagKey: 'latency-guarded',
+        envKey: 'production',
+        name: 'Latency p95 shield',
+        metricName: 'latency_p95_ms',
+        operator: 'gt',
+        threshold: 200,
+        minSampleSize: 50,
+        windowMinutes: 30,
+        action: 'pause',
+      }),
+    });
+    expect(grRes.status).toBe(201);
+    const guardrail = (await grRes.json()) as any;
+    expect(guardrail.status).toBe('armed');
+
+    const baseTime = Date.now();
+
+    // Future telemetry window rejected (422)
+    const futureTele = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'latency-guarded',
+        metricName: 'latency_p95_ms',
+        value: 500,
+        sampleSize: 100,
+        windowStart: new Date(baseTime + 30 * 60_000).toISOString(),
+        windowEnd: new Date(baseTime + 35 * 60_000).toISOString(),
+      }),
+    });
+    expect(futureTele.status).toBe(422);
+
+    // Ingest Window 1: 80 healthy samples at 10ms with DDSketch & idempotencyKey
+    const win1Payload = {
+      flagKey: 'latency-guarded',
+      metricName: 'latency_p95_ms',
+      value: 10,
+      sampleSize: 80,
+      histogramBuckets: sketchA,
+      idempotencyKey: 'win-1-idem',
+      windowStart: new Date(baseTime - 120_000).toISOString(),
+      windowEnd: new Date(baseTime - 60_000).toISOString(),
+    };
+    const t1 = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify(win1Payload),
+    });
+    expect(t1.status).toBe(202);
+
+    // Duplicate idempotencyKey returns duplicate=true safely (no error, no double count)
+    const t1Dup = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify(win1Payload),
+    });
+    expect(t1Dup.status).toBe(202);
+    expect(((await t1Dup.json()) as any).duplicate).toBe(true);
+
+    // Overlapping window with DIFFERENT idempotencyKey rejected (409 OVERLAPPING_TELEMETRY_WINDOW)
+    const overlapRes = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'latency-guarded',
+        metricName: 'latency_p95_ms',
+        value: 10,
+        sampleSize: 80,
+        histogramBuckets: sketchA,
+        idempotencyKey: 'win-overlap-key',
+        windowStart: new Date(baseTime - 90_000).toISOString(),
+        windowEnd: new Date(baseTime - 30_000).toISOString(),
+      }),
+    });
+    expect(overlapRes.status).toBe(409);
+
+    // Ingest Window 2: 20 high-latency samples at 500ms -> combined DDSketch p95 > 480ms (>200ms threshold) -> triggers!
+    const t2 = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'latency-guarded',
+        metricName: 'latency_p95_ms',
+        value: 500,
+        sampleSize: 20,
+        histogramBuckets: sketchB,
+        idempotencyKey: 'win-2-idem',
+        windowStart: new Date(baseTime - 60_000).toISOString(),
+        windowEnd: new Date(baseTime).toISOString(),
+      }),
+    });
+    expect(t2.status).toBe(202);
+
+    // Verify flag paused & guardrail transitioned to `triggered` + `enabled: false`
+    const flagAfter = await (await fetch(`${baseUrl}/api/projects/my-first-project/flags/latency-guarded`, { headers })).json() as any;
+    expect(flagAfter.environments.production.enabled).toBe(false);
+
+    const grRow = await prisma.rolloutGuardrail.findUniqueOrThrow({ where: { id: guardrail.id } });
+    expect(grRow.status).toBe('triggered');
+    expect(grRow.enabled).toBe(false);
+    expect(grRow.createdBy).toBe(signup.user.id);
+
+    // Verify audit log recorded automated action with actorUserId=null (system), NOT falsely blamed on creating user
+    const triggerAudit = await prisma.auditLog.findFirst({
+      where: { orgId: signup.organization.id, action: 'guardrail.triggered', entityId: guardrail.id },
+    });
+    expect(triggerAudit).not.toBeNull();
+    expect(triggerAudit!.actorUserId).toBeNull();
+    expect((triggerAudit!.after as any).configuredBy).toBe(signup.user.id);
+    expect((triggerAudit!.after as any).systemActor).toBe('rollout_guardrail');
+
+    // Re-evaluating triggered guardrail or firing concurrently does NOT trigger again
+    const [reEval1, reEval2] = await Promise.all([
+      fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${guardrail.id}/evaluate`, { method: 'POST', headers }),
+      fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${guardrail.id}/evaluate`, { method: 'POST', headers }),
+    ]);
+    expect(((await reEval1.json()) as any).outcome).toBe('ALREADY_TRIGGERED');
+    expect(((await reEval2.json()) as any).outcome).toBe('ALREADY_TRIGGERED');
+
+    // Cannot bypass rearm with PATCH enabled=true
+    const badResume = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${guardrail.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ enabled: true }),
+    });
+    expect(badResume.status).toBe(409);
+
+    // Explicit re-arm works
+    const rearmRes = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${guardrail.id}/rearm`, {
+      method: 'POST',
+      headers,
+    });
+    expect(rearmRes.status).toBe(200);
+    expect((await rearmRes.json() as any).status).toBe('armed');
+  }, 25000);
+
+  it('4. Approval expiry commits expired status & audit record cleanly before returning 409 conflict + pagination', async () => {
+    const { signup, headers } = await setupProjectWithFlags(['approval-expiry-flag']);
+
+    // Create 3 approval requests so we also test cursor pagination
+    const createdIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await fetch(`${baseUrl}/api/projects/my-first-project/approvals`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          flagKey: 'approval-expiry-flag',
+          envKey: 'production',
+          baseVersion: 1,
+          proposedEnabled: true,
+          proposedConfig: { offVariant: 'false', fallthrough: { type: 'variant', variant: 'true' }, rules: [] },
+          comment: `Request ${i}`,
+        }),
+      });
+      expect(r.status).toBe(201);
+      createdIds.push(((await r.json()) as any).id);
+    }
+
+    // Cursor pagination check: limit=2 returns nextCursor, page 2 returns remaining 1 item
+    const page1 = (await (
+      await fetch(`${baseUrl}/api/projects/my-first-project/approvals?limit=2`, { headers })
+    ).json()) as any;
+    expect(page1.items.length).toBe(2);
+    expect(typeof page1.nextCursor).toBe('string');
+
+    const page2 = (await (
+      await fetch(`${baseUrl}/api/projects/my-first-project/approvals?limit=2&cursor=${page1.nextCursor}`, { headers })
+    ).json()) as any;
+    expect(page2.items.length).toBe(1);
+    expect(page2.nextCursor).toBeNull();
+
+    // Register a second reviewer in the same org (production enforces requireSelfApprovalBlock=true)
+    const reviewerSignup = await authService.signup({
+      name: 'Reviewer Editor',
+      email: `rev-${randomUUID().slice(0, 8)}@example.com`,
+      password: 'StrongPassword123!',
+      orgName: 'Reviewer Temp Org',
+    });
+    createdOrgIds.push(reviewerSignup.organization.id);
+    createdUserIds.push(reviewerSignup.user.id);
+    await prisma.membership.deleteMany({ where: { userId: reviewerSignup.user.id } });
+    await prisma.membership.create({
+      data: {
+        orgId: signup.organization.id,
+        userId: reviewerSignup.user.id,
+        role: 'editor',
+      },
+    });
+    const reviewerLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: reviewerSignup.user.email,
+        password: 'StrongPassword123!',
+        orgId: signup.organization.id,
+      }),
+    });
+    const reviewerToken = ((await reviewerLoginRes.json()) as any).accessToken;
+    const reviewerHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${reviewerToken}` };
+
+    // Mark first approval overdue & test direct approveRequest commit-before-throw!
+    const targetId = createdIds[0]!;
+    await prisma.approvalRequest.update({
+      where: { id: targetId },
+      data: { expiresAt: new Date(Date.now() - 10_000) },
+    });
+
+    const expRes = await fetch(`${baseUrl}/api/projects/my-first-project/approvals/${targetId}/approve`, {
+      method: 'POST',
+      headers: reviewerHeaders,
+      body: JSON.stringify({ comment: 'Attempting late approval' }),
+    });
+    expect(expRes.status).toBe(409);
+
+    // MUST BE COMMITTED in DB (NOT rolled back!) with audit row!
+    const persisted = await prisma.approvalRequest.findUniqueOrThrow({ where: { id: targetId } });
+    expect(persisted.status).toBe('expired');
+    const expAudit = await prisma.auditLog.findFirst({
+      where: { orgId: signup.organization.id, entityId: targetId, action: 'approval.expired' },
+    });
+    expect(expAudit).not.toBeNull();
+
+    // Mark second & third approvals overdue -> test concurrent approve vs bulk sweep idempotency
+    const sweepId = createdIds[1]!;
+    const raceId = createdIds[2]!;
+    await prisma.approvalRequest.updateMany({
+      where: { id: { in: [sweepId, raceId] } },
+      data: { expiresAt: new Date(Date.now() - 10_000) },
+    });
+    const [raceApprove, sweptCount] = await Promise.all([
+      fetch(`${baseUrl}/api/projects/my-first-project/approvals/${raceId}/approve`, {
+        method: 'POST',
+        headers: reviewerHeaders,
+        body: JSON.stringify({}),
+      }),
+      approvalsService.expireOverdueRequests(persisted.projectId, signup.organization.id),
+    ]);
+    expect(raceApprove.status).toBe(409);
+    expect(sweptCount).toBeGreaterThanOrEqual(1);
+    const sweptAudit = await prisma.auditLog.findFirst({
+      where: { orgId: signup.organization.id, entityId: sweepId, action: 'approval.expired' },
+    });
+    expect(sweptAudit).not.toBeNull();
+  }, 25000);
+
+  it('5 & 9. Schedule failure handling cannot overwrite completed schedules + cursor pagination works across schedules/segments', async () => {
+    const { headers } = await setupProjectWithFlags(['sched-race-flag']);
+
+    // Create 3 schedules to test pagination + completion race
+    const schedIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const s = await fetch(`${baseUrl}/api/projects/my-first-project/schedules`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          flagKey: 'sched-race-flag',
+          envKey: 'staging',
+          actionType: 'toggle',
+          proposedEnabled: true,
+          scheduledAt: new Date(Date.now() + (i + 1) * 60_000).toISOString(),
+          timezone: 'America/New_York',
+          comment: `Sched ${i}`,
+        }),
+      });
+      expect(s.status).toBe(201);
+      schedIds.push(((await s.json()) as any).id);
+    }
+
+    // Cursor pagination for schedules
+    const sPage1 = (await (
+      await fetch(`${baseUrl}/api/projects/my-first-project/schedules?limit=2`, { headers })
+    ).json()) as any;
+    expect(sPage1.items.length).toBe(2);
+    expect(typeof sPage1.nextCursor).toBe('string');
+    const sPage2 = (await (
+      await fetch(`${baseUrl}/api/projects/my-first-project/schedules?limit=2&cursor=${sPage1.nextCursor}`, { headers })
+    ).json()) as any;
+    expect(sPage2.items.length).toBe(1);
+
+    // Invalid cursor must return 422
+    const badCursor = await fetch(`${baseUrl}/api/projects/my-first-project/schedules?cursor=not-a-uuid`, { headers });
+    expect(badCursor.status).toBe(422);
+
+    // Make schedIds[0] due, execute it, then verify concurrent/stale recordFailureIfPending CANNOT overwrite `completed`
+    await prisma.scheduledChange.update({
+      where: { id: schedIds[0]! },
+      data: { scheduledAt: new Date(Date.now() - 5000) },
+    });
+    const execOutcome = await schedulesService.executeOneDueSchedule();
+    expect(execOutcome).toBe('executed');
+
+    // Attempt stale failure update on already-completed schedule -> must remain completed!
+    await schedulesService.recordFailureIfPending(schedIds[0]!, new Error('Simulated late failure from slow worker'));
+    const completedRow = await prisma.scheduledChange.findUniqueOrThrow({ where: { id: schedIds[0]! } });
+    expect(completedRow.status).toBe('completed');
+    expect(completedRow.lastError).toBeNull();
+
+    // Pending schedule records retry errors up to MAX_EXECUTION_ATTEMPTS cleanly
+    await schedulesService.recordFailureIfPending(schedIds[1]!, new Error('Transient attempt 1'));
+    const retryRow1 = await prisma.scheduledChange.findUniqueOrThrow({ where: { id: schedIds[1]! } });
+    expect(retryRow1.status).toBe('pending');
+    expect(retryRow1.executionAttempts).toBe(1);
+    expect(retryRow1.lastError).toBe('Transient attempt 1');
+  }, 25000);
+});

@@ -2,8 +2,9 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../../lib/auth-middleware.js';
 import { requireRole } from '../../lib/rbac.js';
+import { parseLimitParam, parsePositiveIntParam, parseUuidCursor } from '../../lib/pagination.js';
 import { flagsService } from './flags.service.js';
-import { CreateFlagSchema, FlagEnvironmentConfigSchema } from '@switchyard/eval-core';
+import { CreateFlagSchema, FlagEnvironmentConfigSchema, FlagVariantSchema } from '@switchyard/eval-core';
 
 export const flagsRouter = Router({ mergeParams: true });
 
@@ -14,15 +15,29 @@ flagsRouter.get('/', requireRole('viewer'), async (req: Request, res: Response, 
     const { projectKey } = req.params;
     const { search, kind, tag, archived, cursor, limit } = req.query;
 
+    const validatedCursor = parseUuidCursor(cursor);
+    const validatedLimit = parseLimitParam(limit, 50, 100);
+
     const result = await flagsService.listFlags(req.orgId!, projectKey!, {
       search: typeof search === 'string' ? search : undefined,
       kind: typeof kind === 'string' ? kind : undefined,
       tag: typeof tag === 'string' ? tag : undefined,
       archived: archived === 'true',
-      cursor: typeof cursor === 'string' ? cursor : undefined,
-      limit: typeof limit === 'string' ? parseInt(limit, 10) : 50,
+      cursor: validatedCursor,
+      limit: validatedLimit,
     });
 
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+flagsRouter.get('/lifecycle', requireRole('viewer'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { projectKey } = req.params;
+    const staleDays = req.query.staleDays !== undefined ? parseLimitParam(req.query.staleDays, 30, 365) : 30;
+    const result = await flagsService.getFlagLifecycle(req.orgId!, projectKey!, staleDays);
     res.json(result);
   } catch (err) {
     next(err);
@@ -55,7 +70,7 @@ const UpdateFlagSchema = z.object({
   description: z.string().max(500).optional(),
   tags: z.array(z.string()).optional(),
   archived: z.boolean().optional(),
-  variants: z.array(z.object({ key: z.string(), value: z.unknown() })).optional(),
+  variants: z.array(FlagVariantSchema).optional(),
 });
 
 flagsRouter.patch('/:flagKey', requireRole('editor'), async (req: Request, res: Response, next: NextFunction) => {
@@ -142,9 +157,12 @@ flagsRouter.get(
     try {
       const { projectKey, flagKey, envKey } = req.params;
       const { cursor, limit } = req.query;
+      const validatedCursor = parseUuidCursor(cursor);
+      const validatedLimit = parseLimitParam(limit, 20, 50);
+
       const result = await flagsService.getRevisions(req.orgId!, projectKey!, flagKey!, envKey!, {
-        cursor: typeof cursor === 'string' ? cursor : undefined,
-        limit: typeof limit === 'string' ? parseInt(limit, 10) : 20,
+        cursor: validatedCursor,
+        limit: validatedLimit,
       });
       res.json(result);
     } catch (err) {
@@ -159,12 +177,14 @@ flagsRouter.get(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { projectKey, flagKey, envKey, version } = req.params;
+      const parsedVersion = parsePositiveIntParam(version, 'version');
+
       const result = await flagsService.getRevisionByVersion(
         req.orgId!,
         projectKey!,
         flagKey!,
         envKey!,
-        parseInt(version!, 10)
+        parsedVersion
       );
       res.json(result);
     } catch (err) {
