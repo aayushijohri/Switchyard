@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/db.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/errors.js';
@@ -122,6 +123,8 @@ export const CreateGuardrailSchema = z.object({
 
 export const UpdateGuardrailSchema = z.object({
   name: z.string().min(2).max(80).optional(),
+  metricName: TelemetryMetricSchema.optional(),
+  operator: z.enum(['gt', 'gte']).optional(),
   threshold: z.number().min(0).optional(),
   minSampleSize: z.number().int().min(5).max(1_000_000).optional(),
   windowMinutes: z.number().int().min(1).max(1440).optional(),
@@ -297,6 +300,8 @@ export class GuardrailsService {
         where: { id: guardrailId },
         data: {
           ...(input.name !== undefined && { name: input.name.trim() }),
+          ...(input.metricName !== undefined && { metricName: input.metricName }),
+          ...(input.operator !== undefined && { operator: input.operator }),
           ...(input.threshold !== undefined && { threshold: input.threshold }),
           ...(input.minSampleSize !== undefined && { minSampleSize: input.minSampleSize }),
           ...(input.windowMinutes !== undefined && { windowMinutes: input.windowMinutes }),
@@ -315,6 +320,8 @@ export class GuardrailsService {
         entityId: guardrailId,
         before: {
           name: fresh.name,
+          metricName: fresh.metricName,
+          operator: fresh.operator,
           threshold: fresh.threshold,
           minSampleSize: fresh.minSampleSize,
           windowMinutes: fresh.windowMinutes,
@@ -324,6 +331,8 @@ export class GuardrailsService {
         },
         after: {
           name: updated.name,
+          metricName: updated.metricName,
+          operator: updated.operator,
           threshold: updated.threshold,
           minSampleSize: updated.minSampleSize,
           windowMinutes: updated.windowMinutes,
@@ -429,18 +438,25 @@ export class GuardrailsService {
   }
 
   /**
-   * Computes statistically defensible metric aggregates inside [now - windowMinutes, now]:
-   * - error_rate / evaluation_error_rate: exact sample-weighted Bernoulli rate across non-overlapping windows.
+   * Computes statistically defensible metric aggregates inside [now - windowMinutes, now]
+   * strictly from verified non-overlapping granular `telemetry_samples` (`windowStart` & `windowEnd`
+   * bounded inside the observation window).
+   * - error_rate / evaluation_error_rate: exact sample-weighted Bernoulli rate across contained windows.
    * - latency_p95_ms: exact merged DDSketch quantile when histogramBuckets are provided; otherwise uses only
    *   the latest single authoritative non-overlapping window (NEVER averages raw p95 values).
+   *
+   * NOTE: Coarse hourly `evaluation_counts` (used by dashboard analytics) cannot establish exact
+   * arbitrary rolling-window coverage or distinguish missing flushes from zero evaluations, so they
+   * are intentionally separated and never used for automated guardrail rollback decisions.
    */
   public async computeObservedWindowMetric(
     flagId: string,
     environmentId: string,
     metricName: string,
-    windowMinutes: number
+    windowMinutes: number,
+    db: Prisma.TransactionClient | typeof prisma = prisma
   ): Promise<{
-    source: 'sdk_telemetry' | 'evaluation_counts' | 'none';
+    source: 'sdk_telemetry' | 'none';
     aggregationMethod:
       | 'ddsketch_merged'
       | 'single_window_authoritative'
@@ -460,7 +476,7 @@ export class GuardrailsService {
     // while strictly rejecting samples whose duration exceeds `windowMinutes` or start earlier than the cutoff.
     const startToleranceCutoff = new Date(windowCutoff.getTime() - 2000);
 
-    const candidateSamples = await prisma.telemetrySample.findMany({
+    const candidateSamples = await db.telemetrySample.findMany({
       where: {
         flagId,
         environmentId,
@@ -532,43 +548,6 @@ export class GuardrailsService {
       };
     }
 
-    // Hourly evaluation_counts cannot accurately measure sub-hour observation windows (< 60 minutes).
-    // Only query complete hourly buckets starting at or after `windowCutoff` when windowMinutes >= 60.
-    if (metricName === 'evaluation_error_rate' && windowMinutes >= 60) {
-      const sums = await prisma.evaluationCount.groupBy({
-        by: ['reasonKind'],
-        where: {
-          flagId,
-          environmentId,
-          hourBucket: { gte: windowCutoff, lte: futureCutoff },
-        },
-        _sum: { count: true },
-        _max: { hourBucket: true },
-      });
-
-      let total = 0;
-      let errors = 0;
-      let latestBucket: Date | null = null;
-      for (const row of sums) {
-        const c = Number(row._sum.count || 0n);
-        total += c;
-        if (row.reasonKind === 'ERROR') errors += c;
-        if (row._max.hourBucket && (!latestBucket || row._max.hourBucket > latestBucket)) {
-          latestBucket = row._max.hourBucket;
-        }
-      }
-
-      if (total > 0) {
-        return {
-          source: 'evaluation_counts',
-          aggregationMethod: 'sample_weighted_rate',
-          observedValue: Number((errors / total).toFixed(4)),
-          sampleSize: total,
-          latestSampleAt: latestBucket?.toISOString() || null,
-        };
-      }
-    }
-
     return {
       source: 'none',
       aggregationMethod: 'none',
@@ -580,112 +559,129 @@ export class GuardrailsService {
 
   /**
    * Evaluates a single armed guardrail safely:
+   * - Acquires `FOR UPDATE` on the guardrail row BEFORE computing the final telemetry window and policy decision,
+   *   preventing TOCTOU races where threshold, windowMinutes, minSampleSize, metricName, operator, or action
+   *   are concurrently updated mid-evaluation.
+   * - Lock order is strictly `rollout_guardrails` -> `flag_environment_configs` to prevent deadlocks.
    * - Never runs when paused or already triggered (`status !== 'armed'`).
-   * - Never fires on missing, stale, or insufficient sample sizes.
-   * - Atomically transitions `armed` -> `triggered` inside a row-locked transaction so
-   *   concurrent or repeated invocations execute the rollback/pause at most once.
+   * - Never fires on missing, stale, coarse hourly, or insufficient sample sizes.
+   * - Atomically transitions `armed` -> `triggered` so concurrent invocations trigger at most once.
    * - Records automated actions with `actorId: null` (System Guardrail), preserving `createdBy` separately.
    */
   public async evaluateGuardrail(guardrailId: string, scope?: { orgId: string; projectKey: string }) {
-    const guardrail = await prisma.rolloutGuardrail.findFirst({
+    const preCheck = await prisma.rolloutGuardrail.findFirst({
       where: {
         id: guardrailId,
         ...(scope && { project: { key: scope.projectKey, orgId: scope.orgId, archivedAt: null } }),
       },
-      include: {
-        project: true,
-        flag: true,
-        environment: true,
-      },
+      select: { id: true },
     });
-    if (!guardrail) throw new NotFoundError('Guardrail not found');
-
-    if (guardrail.status === 'triggered') {
-      return {
-        guardrailId: guardrail.id,
-        outcome: 'ALREADY_TRIGGERED' as const,
-        triggered: false,
-        sampleSize: 0,
-        observedValue: null,
-      };
-    }
-
-    if (!guardrail.enabled || guardrail.status === 'paused') {
-      return {
-        guardrailId: guardrail.id,
-        outcome: 'PAUSED_BY_USER' as const,
-        triggered: false,
-        sampleSize: 0,
-        observedValue: null,
-      };
-    }
-
-    const telemetry = await this.computeObservedWindowMetric(
-      guardrail.flagId,
-      guardrail.environmentId,
-      guardrail.metricName,
-      guardrail.windowMinutes
-    );
-
-    const now = new Date();
-
-    if (telemetry.sampleSize === 0 || telemetry.observedValue === null) {
-      await prisma.rolloutGuardrail.updateMany({
-        where: { id: guardrail.id, status: 'armed' },
-        data: { lastCheckedAt: now },
-      });
-      return {
-        guardrailId: guardrail.id,
-        outcome: 'NO_DATA' as const,
-        triggered: false,
-        sampleSize: 0,
-        observedValue: null,
-      };
-    }
-
-    if (telemetry.sampleSize < guardrail.minSampleSize) {
-      await prisma.rolloutGuardrail.updateMany({
-        where: { id: guardrail.id, status: 'armed' },
-        data: { lastCheckedAt: now },
-      });
-      return {
-        guardrailId: guardrail.id,
-        outcome: 'INSUFFICIENT_DATA' as const,
-        triggered: false,
-        sampleSize: telemetry.sampleSize,
-        observedValue: telemetry.observedValue,
-      };
-    }
-
-    const breached =
-      guardrail.operator === 'gte'
-        ? telemetry.observedValue >= guardrail.threshold
-        : telemetry.observedValue > guardrail.threshold;
-
-    if (!breached) {
-      await prisma.rolloutGuardrail.updateMany({
-        where: { id: guardrail.id, status: 'armed' },
-        data: { lastCheckedAt: now },
-      });
-      return {
-        guardrailId: guardrail.id,
-        outcome: 'HEALTHY' as const,
-        triggered: false,
-        sampleSize: telemetry.sampleSize,
-        observedValue: telemetry.observedValue,
-      };
-    }
+    if (!preCheck) throw new NotFoundError('Guardrail not found');
 
     let invalidatedEnv: string | null = null;
-    let appliedVersion: number | null = null;
-    let outcomeStatus: 'TRIGGERED' | 'ALREADY_TRIGGERED' | 'FLAG_ALREADY_OFF' = 'TRIGGERED';
+    let resultPayload: {
+      guardrailId: string;
+      outcome: 'TRIGGERED' | 'ALREADY_TRIGGERED' | 'PAUSED_BY_USER' | 'NO_DATA' | 'INSUFFICIENT_DATA' | 'HEALTHY' | 'FLAG_ALREADY_OFF';
+      triggered: boolean;
+      appliedVersion?: number | null;
+      sampleSize: number;
+      observedValue: number | null;
+    } | null = null;
 
     await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT id FROM rollout_guardrails WHERE id = ${guardrail.id}::uuid FOR UPDATE;`;
+      await tx.$executeRaw`SELECT id FROM rollout_guardrails WHERE id = ${guardrailId}::uuid FOR UPDATE;`;
 
-      const freshGuardrail = await tx.rolloutGuardrail.findUnique({ where: { id: guardrail.id } });
-      if (!freshGuardrail || freshGuardrail.status !== 'armed' || !freshGuardrail.enabled) {
-        outcomeStatus = 'ALREADY_TRIGGERED';
+      const freshGuardrail = await tx.rolloutGuardrail.findFirst({
+        where: {
+          id: guardrailId,
+          ...(scope && { project: { key: scope.projectKey, orgId: scope.orgId, archivedAt: null } }),
+        },
+        include: {
+          project: true,
+        },
+      });
+      if (!freshGuardrail) {
+        throw new NotFoundError('Guardrail not found');
+      }
+
+      if (freshGuardrail.status === 'triggered') {
+        resultPayload = {
+          guardrailId: freshGuardrail.id,
+          outcome: 'ALREADY_TRIGGERED',
+          triggered: false,
+          sampleSize: 0,
+          observedValue: null,
+        };
+        return;
+      }
+
+      if (!freshGuardrail.enabled || freshGuardrail.status === 'paused') {
+        resultPayload = {
+          guardrailId: freshGuardrail.id,
+          outcome: 'PAUSED_BY_USER',
+          triggered: false,
+          sampleSize: 0,
+          observedValue: null,
+        };
+        return;
+      }
+
+      const now = new Date();
+      const telemetry = await this.computeObservedWindowMetric(
+        freshGuardrail.flagId,
+        freshGuardrail.environmentId,
+        freshGuardrail.metricName,
+        freshGuardrail.windowMinutes,
+        tx
+      );
+
+      if (telemetry.sampleSize === 0 || telemetry.observedValue === null) {
+        await tx.rolloutGuardrail.update({
+          where: { id: freshGuardrail.id },
+          data: { lastCheckedAt: now },
+        });
+        resultPayload = {
+          guardrailId: freshGuardrail.id,
+          outcome: 'NO_DATA',
+          triggered: false,
+          sampleSize: 0,
+          observedValue: null,
+        };
+        return;
+      }
+
+      if (telemetry.sampleSize < freshGuardrail.minSampleSize) {
+        await tx.rolloutGuardrail.update({
+          where: { id: freshGuardrail.id },
+          data: { lastCheckedAt: now },
+        });
+        resultPayload = {
+          guardrailId: freshGuardrail.id,
+          outcome: 'INSUFFICIENT_DATA',
+          triggered: false,
+          sampleSize: telemetry.sampleSize,
+          observedValue: telemetry.observedValue,
+        };
+        return;
+      }
+
+      const breached =
+        freshGuardrail.operator === 'gte'
+          ? telemetry.observedValue >= freshGuardrail.threshold
+          : telemetry.observedValue > freshGuardrail.threshold;
+
+      if (!breached) {
+        await tx.rolloutGuardrail.update({
+          where: { id: freshGuardrail.id },
+          data: { lastCheckedAt: now },
+        });
+        resultPayload = {
+          guardrailId: freshGuardrail.id,
+          outcome: 'HEALTHY',
+          triggered: false,
+          sampleSize: telemetry.sampleSize,
+          observedValue: telemetry.observedValue,
+        };
         return;
       }
 
@@ -703,7 +699,14 @@ export class GuardrailsService {
           where: { id: freshGuardrail.id },
           data: { lastCheckedAt: now },
         });
-        outcomeStatus = 'FLAG_ALREADY_OFF';
+        resultPayload = {
+          guardrailId: freshGuardrail.id,
+          outcome: 'FLAG_ALREADY_OFF',
+          triggered: false,
+          appliedVersion: null,
+          sampleSize: telemetry.sampleSize,
+          observedValue: telemetry.observedValue,
+        };
         return;
       }
 
@@ -740,7 +743,7 @@ export class GuardrailsService {
 
       const updatedConfig = await flagsService.commitConfigInTx({
         tx,
-        orgId: guardrail.project.orgId,
+        orgId: freshGuardrail.project.orgId,
         projectId: freshGuardrail.projectId,
         flagId: freshGuardrail.flagId,
         environmentId: freshGuardrail.environmentId,
@@ -749,23 +752,25 @@ export class GuardrailsService {
         enabled: nextEnabled,
         config: nextConfig,
         actorId: null,
-        comment: `[System Guardrail] '${freshGuardrail.name}' triggered (${executedAction}): ${freshGuardrail.metricName}=${telemetry.observedValue} threshold=${freshGuardrail.threshold} across ${telemetry.sampleSize} samples`,
+        comment: `[System Guardrail] '${freshGuardrail.name}' triggered (${executedAction}): ${freshGuardrail.metricName}=${telemetry.observedValue} ${freshGuardrail.operator} ${freshGuardrail.threshold} across ${telemetry.sampleSize} samples`,
         auditAction: executedAction === 'rollback' ? 'flag.guardrail.rolled_back' : 'flag.guardrail.paused',
         auditMetadata: systemMetadata,
       });
 
-      appliedVersion = updatedConfig.version;
       invalidatedEnv = freshGuardrail.environmentId;
 
       const triggerDetails = {
         executedAction,
         metricName: freshGuardrail.metricName,
+        operator: freshGuardrail.operator,
+        windowMinutes: freshGuardrail.windowMinutes,
+        minSampleSize: freshGuardrail.minSampleSize,
         observedValue: telemetry.observedValue,
         aggregationMethod: telemetry.aggregationMethod,
         threshold: freshGuardrail.threshold,
         sampleSize: telemetry.sampleSize,
         source: telemetry.source,
-        appliedVersion,
+        appliedVersion: updatedConfig.version,
         systemActor: 'rollout_guardrail',
         configuredBy: freshGuardrail.createdBy,
       };
@@ -786,7 +791,7 @@ export class GuardrailsService {
       }
 
       await auditService.record(tx, {
-        orgId: guardrail.project.orgId,
+        orgId: freshGuardrail.project.orgId,
         projectId: freshGuardrail.projectId,
         environmentId: freshGuardrail.environmentId,
         actorUserId: undefined,
@@ -797,20 +802,22 @@ export class GuardrailsService {
         after: { status: 'triggered', enabled: false, ...triggerDetails },
         comment: `Triggered by system guardrail '${freshGuardrail.name}' (configured by user ${freshGuardrail.createdBy})`,
       });
+
+      resultPayload = {
+        guardrailId: freshGuardrail.id,
+        outcome: 'TRIGGERED',
+        triggered: true,
+        appliedVersion: updatedConfig.version,
+        sampleSize: telemetry.sampleSize,
+        observedValue: telemetry.observedValue,
+      };
     });
 
     if (invalidatedEnv) {
       invalidateSnapshotCache(invalidatedEnv);
     }
 
-    return {
-      guardrailId: guardrail.id,
-      outcome: outcomeStatus,
-      triggered: appliedVersion !== null,
-      appliedVersion,
-      sampleSize: telemetry.sampleSize,
-      observedValue: telemetry.observedValue,
-    };
+    return resultPayload!;
   }
 
   public async ingestTelemetry(environmentId: string, input: z.infer<typeof IngestTelemetrySchema>) {

@@ -7,7 +7,11 @@ import { prisma } from '../src/lib/db.js';
 import { authService } from '../src/modules/auth/auth.service.js';
 import { approvalsService } from '../src/modules/approvals/approvals.service.js';
 import { schedulesService } from '../src/modules/schedules/schedules.service.js';
-import { buildLatencyHistogram, computeQuantileFromSketches } from '../src/modules/guardrails/guardrails.service.js';
+import {
+  buildLatencyHistogram,
+  computeQuantileFromSketches,
+  guardrailsService,
+} from '../src/modules/guardrails/guardrails.service.js';
 
 describe('Final Quality Pass — Analytics Security, Guardrails, Approvals, Schedules & Pagination', () => {
   let server: Server;
@@ -842,5 +846,350 @@ describe('Final Quality Pass — Analytics Security, Guardrails, Approvals, Sche
     });
     expect(failAudit).not.toBeNull();
     expect((failAudit!.after as any).reason).toBe('TARGET_NOT_FOUND');
+  }, 25000);
+
+  it('10 (P1). Guardrail evaluation locks & recalculates against fresh config on concurrent policy edits and triggers at most once', async () => {
+    const { signup, headers, serverKey } = await setupProjectWithFlags([
+      'race-thresh-flag',
+      'race-win-flag',
+      'race-min-flag',
+      'race-op-flag',
+      'race-dup-flag',
+    ]);
+
+    for (const key of ['race-thresh-flag', 'race-win-flag', 'race-min-flag', 'race-op-flag', 'race-dup-flag']) {
+      await fetch(`${baseUrl}/api/projects/my-first-project/flags/${key}/environments/production/toggle`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ expectedVersion: 1, enabled: true }),
+      });
+    }
+
+    const createGr = async (payload: Record<string, unknown>) => {
+      const r = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      expect(r.status).toBe(201);
+      return (await r.json()) as any;
+    };
+
+    const now = Date.now();
+
+    // Helper: holds a FOR UPDATE lock on the guardrail row until eval starts waiting, mutates the guardrail config, commits!
+    const runEvalAgainstConcurrentPolicyUpdate = async (
+      guardrailId: string,
+      txMutation: (tx: any) => Promise<void>
+    ) => {
+      let evalPromise!: Promise<any>;
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT id FROM rollout_guardrails WHERE id = ${guardrailId}::uuid FOR UPDATE;`;
+        evalPromise = guardrailsService.evaluateGuardrail(guardrailId);
+        // Yield briefly so evaluateGuardrail blocks cleanly waiting for the FOR UPDATE row lock
+        await new Promise((r) => setTimeout(r, 80));
+        await txMutation(tx);
+      });
+      return await evalPromise;
+    };
+
+    // 1. Threshold raised concurrently from 0.05 -> 0.50 (observed 0.15) -> must evaluate against 0.50 and stay HEALTHY
+    const gThresh = await createGr({
+      flagKey: 'race-thresh-flag',
+      envKey: 'production',
+      name: 'Threshold Race',
+      metricName: 'error_rate',
+      operator: 'gt',
+      threshold: 0.05,
+      minSampleSize: 20,
+      windowMinutes: 15,
+      action: 'pause',
+    });
+    const tRow = await prisma.flag.findFirstOrThrow({
+      where: { key: 'race-thresh-flag', project: { orgId: signup.organization.id } },
+      include: { configs: { where: { environment: { key: 'production' } } } },
+    });
+    await prisma.telemetrySample.create({
+      data: {
+        environmentId: tRow.configs[0]!.environmentId,
+        flagId: tRow.id,
+        metricName: 'error_rate',
+        value: 0.15,
+        sampleSize: 50,
+        idempotencyKey: 'race-thresh-sample',
+        windowStart: new Date(now - 60_000),
+        windowEnd: new Date(now),
+      },
+    });
+
+    const threshRes = await runEvalAgainstConcurrentPolicyUpdate(gThresh.id, async (tx) => {
+      await tx.rolloutGuardrail.update({ where: { id: gThresh.id }, data: { threshold: 0.5 } });
+    });
+    expect(threshRes.outcome).toBe('HEALTHY');
+    expect(threshRes.triggered).toBe(false);
+
+    // 2. Observation window shrunk concurrently from 60m -> 5m while sample is at [now - 20m, now - 10m] -> NO_DATA!
+    const gWin = await createGr({
+      flagKey: 'race-win-flag',
+      envKey: 'production',
+      name: 'Window Race',
+      metricName: 'error_rate',
+      operator: 'gt',
+      threshold: 0.05,
+      minSampleSize: 20,
+      windowMinutes: 60,
+      action: 'pause',
+    });
+    const wRow = await prisma.flag.findFirstOrThrow({
+      where: { key: 'race-win-flag', project: { orgId: signup.organization.id } },
+      include: { configs: { where: { environment: { key: 'production' } } } },
+    });
+    await prisma.telemetrySample.create({
+      data: {
+        environmentId: wRow.configs[0]!.environmentId,
+        flagId: wRow.id,
+        metricName: 'error_rate',
+        value: 0.4,
+        sampleSize: 60,
+        idempotencyKey: 'race-win-sample',
+        windowStart: new Date(now - 20 * 60_000),
+        windowEnd: new Date(now - 10 * 60_000),
+      },
+    });
+
+    const winRes = await runEvalAgainstConcurrentPolicyUpdate(gWin.id, async (tx) => {
+      await tx.rolloutGuardrail.update({ where: { id: gWin.id }, data: { windowMinutes: 5 } });
+    });
+    expect(winRes.outcome).toBe('NO_DATA');
+    expect(winRes.triggered).toBe(false);
+
+    // 3. Minimum sample size raised concurrently from 10 -> 200 (observed 40 samples) -> INSUFFICIENT_DATA!
+    const gMin = await createGr({
+      flagKey: 'race-min-flag',
+      envKey: 'production',
+      name: 'Min Sample Race',
+      metricName: 'error_rate',
+      operator: 'gt',
+      threshold: 0.05,
+      minSampleSize: 10,
+      windowMinutes: 15,
+      action: 'pause',
+    });
+    const mRow = await prisma.flag.findFirstOrThrow({
+      where: { key: 'race-min-flag', project: { orgId: signup.organization.id } },
+      include: { configs: { where: { environment: { key: 'production' } } } },
+    });
+    await prisma.telemetrySample.create({
+      data: {
+        environmentId: mRow.configs[0]!.environmentId,
+        flagId: mRow.id,
+        metricName: 'error_rate',
+        value: 0.4,
+        sampleSize: 40,
+        idempotencyKey: 'race-min-sample',
+        windowStart: new Date(now - 60_000),
+        windowEnd: new Date(now),
+      },
+    });
+
+    const minRes = await runEvalAgainstConcurrentPolicyUpdate(gMin.id, async (tx) => {
+      await tx.rolloutGuardrail.update({ where: { id: gMin.id }, data: { minSampleSize: 200 } });
+    });
+    expect(minRes.outcome).toBe('INSUFFICIENT_DATA');
+    expect(minRes.triggered).toBe(false);
+
+    // 4. Metric & operator changed concurrently -> equality `gte` 0.2 -> `gt` 0.2 AND metric `error_rate` -> `latency_p95_ms`
+    const gOp = await createGr({
+      flagKey: 'race-op-flag',
+      envKey: 'production',
+      name: 'Operator & Metric Race',
+      metricName: 'error_rate',
+      operator: 'gte',
+      threshold: 0.2,
+      minSampleSize: 10,
+      windowMinutes: 15,
+      action: 'pause',
+    });
+    const oRow = await prisma.flag.findFirstOrThrow({
+      where: { key: 'race-op-flag', project: { orgId: signup.organization.id } },
+      include: { configs: { where: { environment: { key: 'production' } } } },
+    });
+    await prisma.telemetrySample.create({
+      data: {
+        environmentId: oRow.configs[0]!.environmentId,
+        flagId: oRow.id,
+        metricName: 'error_rate',
+        value: 0.2,
+        sampleSize: 40,
+        idempotencyKey: 'race-op-sample',
+        windowStart: new Date(now - 60_000),
+        windowEnd: new Date(now),
+      },
+    });
+
+    // Concurrently flip operator `gte` -> `gt` (exact 0.2 is no longer > 0.2!)
+    const opRes = await runEvalAgainstConcurrentPolicyUpdate(gOp.id, async (tx) => {
+      await tx.rolloutGuardrail.update({ where: { id: gOp.id }, data: { operator: 'gt' } });
+    });
+    expect(opRes.outcome).toBe('HEALTHY');
+    expect(opRes.triggered).toBe(false);
+
+    // Now switch metricName concurrently from `error_rate` -> `latency_p95_ms` via PATCH + locked race -> NO_DATA (no false rollback on stale error_rate!)
+    await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${gOp.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ operator: 'gte' }),
+    });
+    const metricRes = await runEvalAgainstConcurrentPolicyUpdate(gOp.id, async (tx) => {
+      await tx.rolloutGuardrail.update({ where: { id: gOp.id }, data: { metricName: 'latency_p95_ms', threshold: 250 } });
+    });
+    expect(metricRes.outcome).toBe('NO_DATA');
+    expect(metricRes.triggered).toBe(false);
+
+    // 5 & 6. Two concurrent evaluate calls + concurrent PATCH cannot duplicate rollbacks OR overwrite triggered state
+    const gDup = await createGr({
+      flagKey: 'race-dup-flag',
+      envKey: 'production',
+      name: 'Duplicate Eval Guard',
+      metricName: 'error_rate',
+      operator: 'gt',
+      threshold: 0.05,
+      minSampleSize: 10,
+      windowMinutes: 15,
+      action: 'pause',
+    });
+    const dRow = await prisma.flag.findFirstOrThrow({
+      where: { key: 'race-dup-flag', project: { orgId: signup.organization.id } },
+      include: { configs: { where: { environment: { key: 'production' } } } },
+    });
+    await prisma.telemetrySample.create({
+      data: {
+        environmentId: dRow.configs[0]!.environmentId,
+        flagId: dRow.id,
+        metricName: 'error_rate',
+        value: 0.5,
+        sampleSize: 60,
+        idempotencyKey: 'race-dup-sample',
+        windowStart: new Date(now - 60_000),
+        windowEnd: new Date(now),
+      },
+    });
+
+    const [e1, e2] = await Promise.all([
+      guardrailsService.evaluateGuardrail(gDup.id),
+      guardrailsService.evaluateGuardrail(gDup.id),
+    ]);
+    const triggeredCount = [e1, e2].filter((r) => r.triggered).length;
+    expect(triggeredCount).toBe(1);
+    expect([e1.outcome, e2.outcome].sort()).toEqual(['ALREADY_TRIGGERED', 'TRIGGERED']);
+
+    // Concurrent ordinary PATCH after trigger preserves triggered status
+    const afterPatch = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails/${gDup.id}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ threshold: 0.99, enabled: false }),
+    });
+    expect(afterPatch.status).toBe(200);
+    expect(((await afterPatch.json()) as any).status).toBe('triggered');
+    expect(serverKey.startsWith('sy_srv_')).toBe(true);
+  }, 25000);
+
+  it('11 (P1). Hourly evaluation_counts never establish rolling-window coverage for guardrail rollbacks', async () => {
+    const { signup, headers, serverKey } = await setupProjectWithFlags(['hourly-rolling-flag']);
+
+    await fetch(`${baseUrl}/api/projects/my-first-project/flags/hourly-rolling-flag/environments/production/toggle`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ expectedVersion: 1, enabled: true }),
+    });
+
+    // Configure 60-minute evaluation_error_rate guardrail (e.g., rolling 11:35 -> 12:35)
+    const grRes = await fetch(`${baseUrl}/api/projects/my-first-project/guardrails`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        flagKey: 'hourly-rolling-flag',
+        envKey: 'production',
+        name: '60m Evaluation Error Shield',
+        metricName: 'evaluation_error_rate',
+        operator: 'gt',
+        threshold: 0.05,
+        minSampleSize: 20,
+        windowMinutes: 60,
+        action: 'pause',
+      }),
+    });
+    expect(grRes.status).toBe(201);
+    const gr = (await grRes.json()) as any;
+
+    // 1. Missing hourly buckets & no granular telemetry -> NO_DATA (never assumes 0 evaluations)
+    const missingEval = await guardrailsService.evaluateGuardrail(gr.id);
+    expect(missingEval.outcome).toBe('NO_DATA');
+    expect(missingEval.triggered).toBe(false);
+
+    // 2. Partial/incomplete current-hour hourly bucket ingested into evaluation_counts -> still NO_DATA for guardrail,
+    //    while dashboard analytics continues serving the hourly bucket accurately!
+    const batchRes = await fetch(`${baseUrl}/sdk/v1/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        batchId: `hourly-partial-${randomUUID().slice(0, 8)}`,
+        events: [{ flagKey: 'hourly-rolling-flag', variantKey: '__default__', reasonKind: 'ERROR', count: 250 }],
+      }),
+    });
+    expect(batchRes.status).toBe(202);
+
+    const partialEval = await guardrailsService.evaluateGuardrail(gr.id);
+    expect(partialEval.outcome).toBe('NO_DATA');
+    expect(partialEval.triggered).toBe(false);
+
+    // Dashboard analytics still preserves hourly counts!
+    const analyticsRes = await fetch(`${baseUrl}/api/projects/my-first-project/analytics?hours=24`, { headers });
+    expect(((await analyticsRes.json()) as any).totalEvaluations).toBe(250);
+
+    // 3. Insufficient granular telemetry (< minSampleSize=20) -> INSUFFICIENT_DATA, no rollback
+    const now = Date.now();
+    const insTele = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'hourly-rolling-flag',
+        metricName: 'evaluation_error_rate',
+        value: 0.9,
+        sampleSize: 10,
+        idempotencyKey: 'hourly-insuff-tele',
+        windowStart: new Date(now - 20 * 60_000).toISOString(),
+        windowEnd: new Date(now - 10 * 60_000).toISOString(),
+      }),
+    });
+    expect(insTele.status).toBe(202);
+    expect(((await insTele.json()) as any).guardrailsEvaluated[0].outcome).toBe('INSUFFICIENT_DATA');
+
+    // Flag remains enabled across missing, partial-hourly, and insufficient granular checks!
+    const midFlag = await (await fetch(`${baseUrl}/api/projects/my-first-project/flags/hourly-rolling-flag`, { headers })).json() as any;
+    expect(midFlag.environments.production.enabled).toBe(true);
+    expect(midFlag.environments.production.version).toBe(2);
+
+    // 4. Verified granular telemetry completing minSampleSize inside rolling window triggers cleanly
+    const fullTele = await fetch(`${baseUrl}/sdk/v1/telemetry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${serverKey}` },
+      body: JSON.stringify({
+        flagKey: 'hourly-rolling-flag',
+        metricName: 'evaluation_error_rate',
+        value: 0.5,
+        sampleSize: 20,
+        idempotencyKey: 'hourly-valid-tele',
+        windowStart: new Date(now - 5 * 60_000).toISOString(),
+        windowEnd: new Date(now).toISOString(),
+      }),
+    });
+    expect(fullTele.status).toBe(202);
+    expect(((await fullTele.json()) as any).guardrailsEvaluated[0].outcome).toBe('TRIGGERED');
+
+    const finalFlag = await prisma.flagEnvironmentConfig.findFirstOrThrow({
+      where: { flag: { key: 'hourly-rolling-flag', project: { orgId: signup.organization.id } }, environment: { key: 'production' } },
+    });
+    expect(finalFlag.enabled).toBe(false);
   }, 25000);
 });

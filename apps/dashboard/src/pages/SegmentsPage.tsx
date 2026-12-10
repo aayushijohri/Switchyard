@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Target, Trash2, Archive, Edit3, AlertCircle } from 'lucide-react';
+import { Plus, Target, Trash2, Archive, Edit3 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
 import { Input } from '../components/ui/Input.js';
+import { PageHeader } from '../components/ui/PageHeader.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
+import { EmptyState } from '../components/ui/EmptyState.js';
 
 export const SegmentsPage: React.FC = () => {
   const { projectKey = 'my-first-project' } = useParams();
@@ -149,95 +152,106 @@ export const SegmentsPage: React.FC = () => {
   const segments = data?.pages.flatMap((p) => p.items) || [];
 
   return (
-    <div className="space-y-6 max-w-6xl">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-text-1">Targeting Segments</h1>
-          <p className="text-xs text-text-2 mt-0.5">
-            Define reusable user cohorts once and reference them across multiple flags cleanly.
-          </p>
-        </div>
-        <Button variant="primary" size="sm" onClick={openCreateModal} className="gap-1.5 self-start">
-          <Plus size={14} /> Create Segment
-        </Button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Control Plane // Reusable Cohorts"
+        title="Targeting Segments"
+        description="Define reusable user cohorts once, enforce excluded-key overrides, and share rules safely across flags."
+        actions={
+          <Button variant="primary" size="sm" onClick={openCreateModal} className="gap-1.5">
+            <Plus size={14} /> Create Segment
+          </Button>
+        }
+      />
 
       {bannerError && (
-        <div className="p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-xs flex items-center justify-between">
-          <span className="flex items-center gap-2">
-            <AlertCircle size={14} />
-            {bannerError}
-          </span>
-          <button onClick={() => setBannerError(null)} className="underline">Dismiss</button>
-        </div>
+        <NoticeBanner variant="danger" onDismiss={() => setBannerError(null)}>
+          {bannerError}
+        </NoticeBanner>
       )}
 
-      <div className="bg-bg-1 border border-border rounded-xl overflow-hidden shadow-sm">
+      <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
-          <div className="p-10 text-center text-xs text-text-3">Loading targeting segments...</div>
+          <div className="p-10 text-center text-xs font-mono text-text-3">Loading targeting segments...</div>
         ) : segments.length === 0 ? (
-          <div className="p-12 text-center space-y-3">
-            <Target size={24} className="mx-auto text-text-3" />
-            <p className="text-sm text-text-2">No reusable segments configured yet.</p>
-            <p className="text-xs text-text-3 max-w-md mx-auto">
-              Create segments like <code className="font-mono text-accent">beta-testers</code> or{' '}
-              <code className="font-mono text-accent">enterprise-accounts</code> to avoid duplicating rules across flags.
-            </p>
-            <Button variant="primary" size="sm" onClick={openCreateModal}>
-              Create First Segment
-            </Button>
-          </div>
+          <EmptyState
+            icon={<Target size={16} />}
+            title="No reusable segments configured"
+            description="Create segments like beta-testers or enterprise-accounts to reference shared targeting cohorts cleanly."
+            action={
+              <Button variant="primary" size="sm" onClick={openCreateModal}>
+                Create First Segment
+              </Button>
+            }
+          />
         ) : (
-          <div className="divide-y divide-border">
-            {segments.map((seg) => (
-              <div key={seg.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-bg-2/30 transition">
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <span className="text-sm font-semibold text-text-1">{seg.name}</span>
-                    <Badge variant="accent">{seg.key}</Badge>
-                    <Badge variant="neutral">v{seg.version}</Badge>
-                  </div>
-                  {seg.description && <p className="text-xs text-text-2">{seg.description}</p>}
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-text-3 pt-1">
-                    <span>{seg.includedKeys?.length || 0} included keys</span>
-                    <span>•</span>
-                    <span>{seg.excludedKeys?.length || 0} excluded keys</span>
-                    <span>•</span>
-                    <span>{seg.rules?.length || 0} attribute rule{(seg.rules?.length || 0) === 1 ? '' : 's'}</span>
-                  </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-bg-2/70 border-b border-border text-[11px] font-mono text-text-3 uppercase tracking-wider">
+                  <th className="py-2.5 px-4 font-medium">Segment</th>
+                  <th className="py-2.5 px-3 font-medium">Rules & Keys</th>
+                  <th className="py-2.5 px-3 font-medium">Flag Dependencies</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {segments.map((seg) => (
+                  <tr key={seg.id} className="hover:bg-bg-2/35 transition-colors">
+                    <td className="py-3.5 px-4">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-semibold text-text-1">{seg.name}</span>
+                        <Badge variant="accent">{seg.key}</Badge>
+                        <Badge variant="steel">v{seg.version}</Badge>
+                      </div>
+                      {seg.description && <p className="text-xs text-text-2 mt-1">{seg.description}</p>}
+                    </td>
 
-                  {seg.usedByFlags?.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
-                      <span className="text-[11px] text-text-3">Referenced by:</span>
-                      {seg.usedByFlags.map((ref: any) => (
-                        <Link key={ref.flagKey} to={`/p/${projectKey}/flags/${ref.flagKey}`}>
-                          <Badge variant="lime" className="hover:opacity-80">
-                            {ref.flagKey} ({ref.environments.join(', ')})
-                          </Badge>
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                    <td className="py-3.5 px-3 font-mono text-[11px] text-text-2 space-y-0.5">
+                      <div>+{seg.includedKeys?.length || 0} included / -{seg.excludedKeys?.length || 0} excluded</div>
+                      <div className="text-text-3">{seg.rules?.length || 0} attribute rule{(seg.rules?.length || 0) === 1 ? '' : 's'}</div>
+                    </td>
 
-                <div className="flex items-center gap-2 self-start sm:self-center">
-                  <Button variant="secondary" size="sm" onClick={() => openEditModal(seg)} className="gap-1.5">
-                    <Edit3 size={12} /> Edit
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => archiveMutation.mutate(seg)}
-                    className="text-text-3 hover:text-danger gap-1"
-                    title="Archive segment"
-                  >
-                    <Archive size={13} />
-                  </Button>
-                </div>
-              </div>
-            ))}
+                    <td className="py-3.5 px-3">
+                      {seg.usedByFlags?.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {seg.usedByFlags.map((ref: any) => (
+                            <Link key={ref.flagKey} to={`/p/${projectKey}/flags/${ref.flagKey}`}>
+                              <Badge variant="success" className="hover:opacity-80">
+                                {ref.flagKey} ({ref.environments.join(', ')})
+                              </Badge>
+                            </Link>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-[11px] font-mono text-text-3">No active references</span>
+                      )}
+                    </td>
+
+                    <td className="py-3.5 px-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button variant="secondary" size="sm" onClick={() => openEditModal(seg)} className="gap-1">
+                          <Edit3 size={12} /> Edit
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => archiveMutation.mutate(seg)}
+                          className="text-text-3 hover:text-danger"
+                          title="Archive segment"
+                          aria-label={`Archive ${seg.key}`}
+                        >
+                          <Archive size={13} />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
             {hasNextPage && (
-              <div className="p-3 bg-bg-2/40 flex justify-center">
+              <div className="p-3 border-t border-border bg-bg-2/40 flex justify-center">
                 <Button variant="secondary" size="sm" onClick={() => fetchNextPage()} loading={isFetchingNextPage}>
                   Load More Segments
                 </Button>
@@ -252,7 +266,7 @@ export const SegmentsPage: React.FC = () => {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title={editingSegment ? `Edit Segment: ${editingSegment.key}` : 'Create Targeting Segment'}
-        description="Excluded keys always take precedence over included keys and rules."
+        description="Excluded keys always override included keys and attribute rules."
         maxWidth="max-w-xl"
       >
         <form
@@ -324,7 +338,6 @@ export const SegmentsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Attribute Rules */}
           <div className="space-y-2 pt-2 border-t border-border">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-text-2">Attribute Matching Rules (OR-ed)</span>
@@ -347,7 +360,7 @@ export const SegmentsPage: React.FC = () => {
             </div>
 
             {rules.map((r, rIdx) => (
-              <div key={r.id} className="p-3 rounded-lg bg-bg-2 border border-border space-y-2">
+              <div key={r.id} className="p-3 rounded-md bg-bg-2 border border-border space-y-2">
                 {r.clauses.map((c, cIdx) => (
                   <div key={cIdx} className="flex items-center gap-2 text-xs">
                     <input
@@ -403,11 +416,7 @@ export const SegmentsPage: React.FC = () => {
             ))}
           </div>
 
-          {errorMsg && (
-            <div className="p-2.5 rounded-md bg-danger/10 border border-danger/25 text-danger text-xs">
-              {errorMsg}
-            </div>
-          )}
+          {errorMsg && <NoticeBanner variant="danger">{errorMsg}</NoticeBanner>}
 
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button type="button" variant="ghost" onClick={() => setIsModalOpen(false)}>

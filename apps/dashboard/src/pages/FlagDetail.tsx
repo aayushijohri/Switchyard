@@ -3,7 +3,6 @@ import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
-  AlertTriangle,
   Plus,
   Trash2,
   ChevronDown,
@@ -18,6 +17,9 @@ import { apiRequest } from '../lib/api.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
+import { SwitchToggle } from '../components/ui/SwitchToggle.js';
+import { DiffViewer } from '../components/ui/DiffViewer.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 
 export const FlagDetailPage: React.FC = () => {
   const { projectKey = 'my-first-project', flagKey } = useParams();
@@ -26,7 +28,6 @@ export const FlagDetailPage: React.FC = () => {
   const [activeEnv, setActiveEnv] = useState<'development' | 'staging' | 'production'>('production');
   const [activeTab, setActiveTab] = useState<'targeting' | 'variants' | 'history' | 'schedules' | 'guardrails'>('targeting');
 
-  // Draft config state
   const [draftEnabled, setDraftEnabled] = useState(false);
   const [draftConfig, setDraftConfig] = useState<any>(null);
   const [isDirty, setIsDirty] = useState(false);
@@ -35,14 +36,10 @@ export const FlagDetailPage: React.FC = () => {
   const [conflictData, setConflictData] = useState<any>(null);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; msg: string } | null>(null);
 
-  // Restore confirmation modal
   const [restoreTargetVersion, setRestoreTargetVersion] = useState<number | null>(null);
-
-  // Variants editor state
   const [editingVariants, setEditingVariants] = useState<Array<{ key: string; valueText: string }>>([]);
   const [variantsDirty, setVariantsDirty] = useState(false);
 
-  // Test Context Panel State
   const [testContextInput, setTestContextInput] = useState(
     '{\n  "key": "user-123",\n  "plan": "pro",\n  "country": "IN"\n}'
   );
@@ -282,7 +279,7 @@ export const FlagDetailPage: React.FC = () => {
   };
 
   if (isLoading || !flag) {
-    return <div className="p-12 text-center text-xs text-text-3">Loading flag configuration...</div>;
+    return <div className="p-12 text-center text-xs font-mono text-text-3">Loading flag configuration...</div>;
   }
 
   const variants = (flag.variants as any[]) || [];
@@ -290,93 +287,109 @@ export const FlagDetailPage: React.FC = () => {
   const flagSchedules = flagSchedulesData?.items || [];
 
   return (
-    <div className="space-y-6 max-w-6xl pb-24">
-      {/* Breadcrumb & Header */}
-      <div className="space-y-3">
+    <div className="space-y-5 pb-24">
+      {/* Header + Environment Track Selector */}
+      <div className="space-y-3 border-b border-border pb-4">
         <Link
           to={`/p/${projectKey}/flags`}
-          className="inline-flex items-center gap-1.5 text-xs text-text-3 hover:text-text-1 transition"
+          className="inline-flex items-center gap-1.5 text-xs font-mono text-text-3 hover:text-text-1 transition"
         >
-          <ArrowLeft size={13} /> Back to flags
+          <ArrowLeft size={13} /> Feature Flags
         </Link>
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
               <h1 className="text-xl font-semibold tracking-tight text-text-1">{flag.name}</h1>
-              <Badge variant="neutral" className="capitalize">{flag.kind}</Badge>
+              <Badge variant="steel" className="capitalize">{flag.kind}</Badge>
               {flag.archivedAt && <Badge variant="warning">Archived</Badge>}
             </div>
-            <div className="flex items-center gap-2 mt-1 text-xs text-text-3 font-mono">
-              <span>{flag.key}</span>
+            <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-text-3 font-mono">
+              <span className="text-text-2">{flag.key}</span>
               <span>•</span>
-              <span>salt: {flag.salt}</span>
+              <span>salt:{flag.salt}</span>
               {flag.description && <span className="text-text-2 font-sans">• {flag.description}</span>}
             </div>
+          </div>
+
+          {/* Environment Pill Switcher */}
+          <div className="inline-flex items-center bg-bg-1 border border-border rounded-md p-1 overflow-x-auto">
+            {(['development', 'staging', 'production'] as const).map((env) => {
+              const envData = data.environments?.[env];
+              const isSelected = activeEnv === env;
+              return (
+                <button
+                  key={env}
+                  type="button"
+                  onClick={() => setActiveEnv(env)}
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-mono transition-colors capitalize whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-accent text-accent-ink font-semibold'
+                      : 'text-text-2 hover:text-text-1 hover:bg-bg-2/50'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      isSelected
+                        ? 'bg-accent-ink'
+                        : envData?.enabled
+                        ? env === 'production'
+                          ? 'bg-accent'
+                          : 'bg-success'
+                        : 'bg-text-3'
+                    }`}
+                  />
+                  <span>{env}</span>
+                  <span className="opacity-75 text-[10px]">v{envData?.version || 1}</span>
+                  {envData?.requireApproval && <Lock size={10} />}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
 
       {feedback && (
-        <div
-          className={`p-3 rounded-lg border text-xs flex items-center justify-between ${
-            feedback.type === 'error'
-              ? 'bg-danger/10 border-danger/25 text-danger'
-              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
-          }`}
-        >
-          <span>{feedback.msg}</span>
-          <button onClick={() => setFeedback(null)} className="underline ml-3">Dismiss</button>
-        </div>
+        <NoticeBanner variant={feedback.type === 'error' ? 'danger' : 'success'} onDismiss={() => setFeedback(null)}>
+          {feedback.msg}
+        </NoticeBanner>
       )}
-
-      {/* Environment Selector Tabs */}
-      <div className="flex items-center border-b border-border overflow-x-auto">
-        {(['development', 'staging', 'production'] as const).map((env) => {
-          const envData = data.environments?.[env];
-          const isSelected = activeEnv === env;
-          return (
-            <button
-              key={env}
-              type="button"
-              onClick={() => {
-                setActiveEnv(env);
-              }}
-              className={`flex items-center gap-2 px-4 py-2.5 text-xs font-medium border-b-2 transition-colors capitalize whitespace-nowrap ${
-                isSelected
-                  ? 'border-accent text-accent'
-                  : 'border-transparent text-text-2 hover:text-text-1 hover:border-border-strong'
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  envData?.enabled ? (env === 'production' ? 'bg-danger' : 'bg-success') : 'bg-text-3'
-                }`}
-              />
-              <span>{env}</span>
-              <span className="font-mono text-[10px] text-text-3">v{envData?.version || 1}</span>
-              {envData?.requireApproval && <Lock size={11} className="text-warning" />}
-            </button>
-          );
-        })}
-      </div>
 
       {requiresApproval && (
-        <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-400 text-xs flex items-center justify-between">
-          <span className="flex items-center gap-2">
-            <Lock size={13} />
-            <span>
-              <strong>Approval Policy Active:</strong> Changes to <strong>{activeEnv}</strong> must be submitted for review.
-            </span>
-          </span>
-          <Link to={`/p/${projectKey}/approvals`} className="underline font-medium">
-            Review Queue →
-          </Link>
-        </div>
+        <NoticeBanner
+          variant="warning"
+          action={
+            <Link to={`/p/${projectKey}/approvals`} className="font-mono text-xs underline">
+              Approval Queue →
+            </Link>
+          }
+        >
+          <strong>Approval Policy Active:</strong> Updates to <strong>{activeEnv}</strong> are queued for peer review before taking effect.
+        </NoticeBanner>
       )}
 
-      {/* Secondary Section Tabs */}
-      <div className="flex items-center gap-5 text-xs font-medium text-text-2 border-b border-border/60 pb-2.5 overflow-x-auto">
+      {conflictData && (
+        <NoticeBanner
+          variant="warning"
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                refetch();
+                setConflictData(null);
+              }}
+            >
+              Reload Latest State
+            </Button>
+          }
+        >
+          <strong>Version Conflict (409):</strong> Configuration was updated concurrently to v{conflictData.currentVersion}. Reload before retrying.
+        </NoticeBanner>
+      )}
+
+      {/* Workbench Tabs */}
+      <div className="flex items-center gap-6 text-xs font-medium text-text-2 border-b border-border overflow-x-auto">
         {(
           [
             { id: 'targeting', label: 'Targeting & Rollout' },
@@ -390,8 +403,8 @@ export const FlagDetailPage: React.FC = () => {
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id)}
-            className={`whitespace-nowrap pb-1 border-b-2 transition ${
-              activeTab === tab.id ? 'text-accent border-accent' : 'border-transparent hover:text-text-1'
+            className={`whitespace-nowrap pb-2.5 border-b-2 transition-colors ${
+              activeTab === tab.id ? 'text-accent border-accent font-semibold' : 'border-transparent hover:text-text-1'
             }`}
           >
             {tab.label}
@@ -399,64 +412,34 @@ export const FlagDetailPage: React.FC = () => {
         ))}
       </div>
 
-      {/* 409 Conflict Banner */}
-      {conflictData && (
-        <div className="p-4 rounded-lg bg-warning/10 border border-warning/30 text-warning text-xs space-y-2">
-          <div className="flex items-center gap-2 font-semibold">
-            <AlertTriangle size={16} />
-            <span>
-              Version Conflict (409): Modified concurrently by another user (current server state: v
-              {conflictData.currentVersion}).
-            </span>
-          </div>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => {
-              refetch();
-              setConflictData(null);
-            }}
-          >
-            Reload Latest State
-          </Button>
-        </div>
-      )}
-
-      {/* TAB 1: TARGETING & ROLLOUTS */}
+      {/* TAB 1: TARGETING & ROLLOUTS WORKBENCH */}
       {activeTab === 'targeting' && draftConfig && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 space-y-5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-7 space-y-5">
             {/* Master Kill Switch */}
-            <div className="bg-bg-1 border border-border rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="bg-bg-1 border border-border rounded-lg p-4 space-y-3">
+              <div className="flex items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-sm font-semibold text-text-1">Environment Kill Switch</h2>
-                  <p className="text-xs text-text-3 mt-0.5">
+                  <h2 className="text-sm font-semibold text-text-1">Environment Kill Switch ({activeEnv})</h2>
+                  <p className="text-xs text-text-2 mt-0.5">
                     {draftEnabled
-                      ? `Evaluating targeting rules and rollout for ${activeEnv}`
-                      : `Disabled: 100% of requests receive the off-variation in ${activeEnv}`}
+                      ? `Evaluating ordered targeting rules and fallthrough cohort for ${activeEnv}.`
+                      : `Circuit broken: 100% of ${activeEnv} evaluations serve offVariant immediately.`}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  aria-label="Master environment toggle"
-                  onClick={() => {
+                <SwitchToggle
+                  checked={draftEnabled}
+                  tone={activeEnv === 'production' ? 'production' : 'standard'}
+                  ariaLabel="Master environment toggle"
+                  showLabel
+                  onChange={() => {
                     setDraftEnabled(!draftEnabled);
                     setIsDirty(true);
                   }}
-                  className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                    draftEnabled ? (activeEnv === 'production' ? 'bg-danger' : 'bg-success') : 'bg-bg-3 border-border-strong'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white transition ${
-                      draftEnabled ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
+                />
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-border/60 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border text-xs">
                 <span className="text-text-2">When disabled (OFF), serve:</span>
                 <select
                   aria-label="Off variant"
@@ -476,27 +459,30 @@ export const FlagDetailPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Targeting Rules */}
+            {/* Ordered Targeting Rules Pipeline */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-text-1">Ordered Targeting Rules</h2>
+                <div>
+                  <h2 className="text-sm font-semibold text-text-1">Ordered Targeting Rules</h2>
+                  <p className="text-[11px] text-text-3">Evaluated top-to-bottom; first matching rule wins.</p>
+                </div>
                 <Button variant="secondary" size="sm" onClick={handleAddRule} className="gap-1">
                   <Plus size={13} /> Add Rule
                 </Button>
               </div>
 
               {draftConfig.rules.length === 0 ? (
-                <div className="p-6 bg-bg-1 border border-border rounded-xl text-center text-xs text-text-3">
-                  No targeting rules defined. All requests evaluate the default fallthrough rule below.
+                <div className="p-6 bg-bg-1 border border-border rounded-lg text-center text-xs text-text-3">
+                  No targeting rules defined. All requests evaluate the default fallthrough policy below.
                 </div>
               ) : (
                 <div className="space-y-3">
                   {draftConfig.rules.map((rule: any, ruleIdx: number) => (
-                    <div key={rule.id} className="bg-bg-1 border border-border rounded-xl p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          <span className="w-5 h-5 rounded bg-bg-2 text-text-3 font-mono text-[11px] flex items-center justify-center border border-border">
-                            {ruleIdx + 1}
+                    <div key={rule.id} className="bg-bg-1 border border-border rounded-lg overflow-hidden">
+                      <div className="px-4 py-2.5 bg-bg-2/50 border-b border-border flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span className="px-1.5 py-0.5 rounded bg-bg-1 text-accent font-mono text-[10px] border border-border">
+                            #{ruleIdx + 1}
                           </span>
                           <input
                             type="text"
@@ -507,12 +493,12 @@ export const FlagDetailPage: React.FC = () => {
                               setDraftConfig({ ...draftConfig, rules: next });
                               setIsDirty(true);
                             }}
-                            className="bg-transparent text-xs font-medium text-text-1 focus:outline-none border-b border-transparent focus:border-accent"
+                            className="bg-transparent text-xs font-semibold text-text-1 focus:outline-none border-b border-transparent focus:border-accent flex-1 min-w-0"
                             placeholder="Rule description"
                           />
                         </div>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
                             onClick={() => handleMoveRule(ruleIdx, 'up')}
@@ -542,14 +528,13 @@ export const FlagDetailPage: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Clauses */}
-                      <div className="space-y-2 pt-2 border-t border-border/50">
+                      <div className="p-4 space-y-2.5">
                         {rule.clauses.map((clause: any, clauseIdx: number) => {
                           const isSegmentOp = clause.operator === 'segmentMatch' || clause.operator === 'segmentNotMatch';
                           return (
                             <div key={clauseIdx} className="flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs">
                               {isSegmentOp ? (
-                                <span className="w-full sm:w-1/3 h-7 px-2 bg-bg-2/50 border border-border rounded font-mono text-text-3 flex items-center">
+                                <span className="w-full sm:w-1/3 h-7 px-2 bg-bg-2/70 border border-border rounded font-mono text-text-3 flex items-center">
                                   segment
                                 </span>
                               ) : (
@@ -636,26 +621,26 @@ export const FlagDetailPage: React.FC = () => {
                             </div>
                           );
                         })}
-                      </div>
 
-                      <div className="flex items-center justify-between pt-2 border-t border-border/50 text-xs">
-                        <span className="text-text-3 font-mono">SERVE VARIANT</span>
-                        <select
-                          value={rule.serve.variant || ''}
-                          onChange={(e) => {
-                            const next = [...draftConfig.rules];
-                            next[ruleIdx].serve = { type: 'variant', variant: e.target.value };
-                            setDraftConfig({ ...draftConfig, rules: next });
-                            setIsDirty(true);
-                          }}
-                          className="h-7 px-2 bg-bg-2 border border-border rounded font-mono text-text-1"
-                        >
-                          {variants.map((v) => (
-                            <option key={v.key} value={v.key}>
-                              {v.key}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex items-center justify-between pt-2.5 border-t border-border text-xs">
+                          <span className="text-text-3 font-mono text-[11px]">SERVE VARIANT</span>
+                          <select
+                            value={rule.serve.variant || ''}
+                            onChange={(e) => {
+                              const next = [...draftConfig.rules];
+                              next[ruleIdx].serve = { type: 'variant', variant: e.target.value };
+                              setDraftConfig({ ...draftConfig, rules: next });
+                              setIsDirty(true);
+                            }}
+                            className="h-7 px-2 bg-bg-2 border border-border rounded font-mono text-text-1"
+                          >
+                            {variants.map((v) => (
+                              <option key={v.key} value={v.key}>
+                                {v.key}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -664,11 +649,11 @@ export const FlagDetailPage: React.FC = () => {
             </div>
 
             {/* Default Fallthrough Rule */}
-            <div className="bg-bg-1 border border-border rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
+            <div className="bg-bg-1 border border-border rounded-lg p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-sm font-semibold text-text-1">Default Rule (Fallthrough)</h2>
-                  <p className="text-xs text-text-3 mt-0.5">Applied when no targeting rule matches.</p>
+                  <p className="text-xs text-text-3 mt-0.5">Applied deterministically when no targeting rule matches.</p>
                 </div>
                 <select
                   aria-label="Fallthrough strategy"
@@ -683,15 +668,19 @@ export const FlagDetailPage: React.FC = () => {
                     } else {
                       const first = variants[0]?.key || 'true';
                       const rest = variants.slice(1);
-                      const split = rest.length > 0
-                        ? [
-                            { variant: first, weight: 5000 },
-                            ...rest.map((v, idx) => ({
-                              variant: v.key,
-                              weight: idx === rest.length - 1 ? 5000 - (rest.length - 1) * Math.floor(5000 / rest.length) : Math.floor(5000 / rest.length),
-                            })),
-                          ]
-                        : [{ variant: first, weight: 10000 }];
+                      const split =
+                        rest.length > 0
+                          ? [
+                              { variant: first, weight: 5000 },
+                              ...rest.map((v, idx) => ({
+                                variant: v.key,
+                                weight:
+                                  idx === rest.length - 1
+                                    ? 5000 - (rest.length - 1) * Math.floor(5000 / rest.length)
+                                    : Math.floor(5000 / rest.length),
+                              })),
+                            ]
+                          : [{ variant: first, weight: 10000 }];
                       setDraftConfig({
                         ...draftConfig,
                         fallthrough: {
@@ -711,7 +700,7 @@ export const FlagDetailPage: React.FC = () => {
               </div>
 
               {draftConfig.fallthrough?.type === 'variant' ? (
-                <div className="flex items-center justify-between text-xs pt-2">
+                <div className="flex items-center justify-between text-xs pt-2 border-t border-border">
                   <span className="text-text-2">Serve variant:</span>
                   <select
                     value={draftConfig.fallthrough.variant}
@@ -732,7 +721,7 @@ export const FlagDetailPage: React.FC = () => {
                   </select>
                 </div>
               ) : (
-                <div className="space-y-3 pt-2">
+                <div className="space-y-3 pt-2 border-t border-border">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-text-2">Bucket by attribute:</span>
                     <input
@@ -750,9 +739,9 @@ export const FlagDetailPage: React.FC = () => {
                   </div>
 
                   {/* Stacked Allocation Bar */}
-                  <div className="h-3 w-full rounded-full overflow-hidden flex bg-bg-2 border border-border">
+                  <div className="h-3 w-full rounded overflow-hidden flex bg-bg-2 border border-border">
                     {draftConfig.fallthrough.variations.map((v: any, idx: number) => {
-                      const colors = ['bg-sky-400', 'bg-emerald-400', 'bg-amber-400', 'bg-purple-400'];
+                      const colors = ['bg-accent', 'bg-steel', 'bg-success', 'bg-copper'];
                       return (
                         <div
                           key={v.variant}
@@ -766,7 +755,7 @@ export const FlagDetailPage: React.FC = () => {
 
                   {draftConfig.fallthrough.variations.map((v: any, vIdx: number) => (
                     <div key={v.variant} className="flex items-center justify-between text-xs">
-                      <span className="font-mono text-text-2">{v.variant}</span>
+                      <span className="font-mono text-text-1">{v.variant}</span>
                       <div className="flex items-center gap-2">
                         <input
                           type="number"
@@ -802,70 +791,76 @@ export const FlagDetailPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Right Rail: Live Test Context Panel */}
-          <div className="bg-bg-1 border border-border rounded-xl p-5 space-y-4 h-fit">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-text-1">Evaluate Context</h2>
+          {/* Right 5 Cols: Live Sticky Context Evaluator Rail */}
+          <div className="lg:col-span-5 lg:sticky lg:top-6 bg-bg-1 border border-border rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-border bg-bg-2/40 flex items-center justify-between">
+              <h2 className="text-xs font-mono font-semibold uppercase tracking-wider text-text-2">
+                Test Context ({activeEnv})
+              </h2>
               <Badge variant="accent">eval-core</Badge>
             </div>
-            <p className="text-xs text-text-3 leading-normal">
-              Test saved targeting rules and segments against a JSON user context in <strong>{activeEnv}</strong>.
-            </p>
+            <div className="p-4 space-y-3">
+              <p className="text-xs text-text-2 leading-normal">
+                Simulate evaluation against the saved <strong>{activeEnv}</strong> configuration using real SHA-256 bucketing.
+              </p>
 
-            <textarea
-              aria-label="Evaluation context JSON"
-              value={testContextInput}
-              onChange={(e) => setTestContextInput(e.target.value)}
-              rows={5}
-              className="w-full p-2.5 bg-bg-2 border border-border rounded-md font-mono text-xs text-text-1 focus:outline-none focus:border-accent"
-            />
+              <textarea
+                aria-label="Evaluation context JSON"
+                value={testContextInput}
+                onChange={(e) => setTestContextInput(e.target.value)}
+                rows={6}
+                className="w-full p-3 bg-bg-2 border border-border rounded-md font-mono text-xs text-text-1 focus:outline-none focus:border-accent"
+              />
 
-            <Button
-              variant="secondary"
-              size="sm"
-              className="w-full gap-1.5"
-              onClick={handleTestContext}
-              loading={testLoading}
-            >
-              <Play size={13} />
-              <span>Run Evaluation</span>
-            </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                className="w-full gap-1.5"
+                onClick={handleTestContext}
+                loading={testLoading}
+              >
+                <Play size={12} />
+                <span>Evaluate Context</span>
+              </Button>
 
-            {testResult && (
-              <div className="p-3 rounded-lg bg-bg-2 border border-border space-y-1 text-xs font-mono">
-                {testResult.error ? (
-                  <p className="text-danger">{testResult.error}</p>
-                ) : (
-                  <>
-                    <div className="text-text-2">
-                      Variant: <span className="text-accent font-semibold">{testResult.variant || 'default'}</span>
-                    </div>
-                    <div className="text-text-2">
-                      Value: <span className="text-emerald-400">{JSON.stringify(testResult.value)}</span>
-                    </div>
-                    <div className="text-text-3 text-[11px]">
-                      Reason: {testResult.reason?.kind}{' '}
-                      {testResult.reason?.ruleId ? `(${testResult.reason.ruleId})` : ''}
-                      {testResult.reason?.error ? ` [${testResult.reason.error}]` : ''}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+              {testResult && (
+                <div className="p-3 rounded-md bg-bg-2 border border-border space-y-1.5 text-xs font-mono">
+                  {testResult.error ? (
+                    <p className="text-danger">{testResult.error}</p>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-text-3">Variant:</span>
+                        <span className="text-accent font-semibold">{testResult.variant || 'default'}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-text-3">Value:</span>
+                        <span className="text-success font-semibold">{JSON.stringify(testResult.value)}</span>
+                      </div>
+                      <div className="pt-1.5 border-t border-border text-text-3 text-[11px]">
+                        Reason: {testResult.reason?.kind}{' '}
+                        {testResult.reason?.ruleId ? `(${testResult.reason.ruleId})` : ''}
+                        {testResult.reason?.error ? ` [${testResult.reason.error}]` : ''}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {/* TAB 2: VARIATIONS EDITOR */}
       {activeTab === 'variants' && (
-        <div className="bg-bg-1 border border-border rounded-xl p-5 space-y-4 max-w-3xl">
+        <div className="bg-bg-1 border border-border rounded-lg p-5 space-y-4 max-w-3xl">
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-text-1">Flag Variants</h2>
               <p className="text-xs text-text-3 mt-0.5">
                 {flag.kind === 'boolean'
                   ? 'Boolean flags define fixed true/false variants.'
-                  : 'Edit variant keys and values. Variants actively referenced by rules or rollouts cannot be removed.'}
+                  : 'Variants actively referenced by rules or rollouts cannot be removed.'}
               </p>
             </div>
             {flag.kind !== 'boolean' && (
@@ -963,21 +958,23 @@ export const FlagDetailPage: React.FC = () => {
 
       {/* TAB 3: REVISIONS & DIFFS */}
       {activeTab === 'history' && (
-        <div className="bg-bg-1 border border-border rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-border flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-text-1">Configuration Revisions</h2>
+        <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-border bg-bg-2/40 flex items-center justify-between">
+            <h2 className="text-xs font-mono uppercase tracking-wider font-semibold text-text-2">
+              Configuration Revisions
+            </h2>
             <span className="text-xs text-text-3 font-mono">Environment: {activeEnv}</span>
           </div>
 
           <div className="divide-y divide-border text-xs">
             {(revisionsData?.items || []).map((rev: any) => (
               <div key={rev.id} className="p-4 space-y-2.5 hover:bg-bg-2/30 transition">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-accent font-semibold">v{rev.version}</span>
                       {rev.enabled !== null && (
-                        <Badge variant={rev.enabled ? 'success' : 'neutral'}>
+                        <Badge variant={rev.enabled ? 'success' : 'neutral'} dot>
                           {rev.enabled ? 'ENABLED' : 'DISABLED'}
                         </Badge>
                       )}
@@ -998,7 +995,7 @@ export const FlagDetailPage: React.FC = () => {
                     </Button>
                   )}
                 </div>
-                <pre className="p-2.5 rounded bg-bg-2 border border-border font-mono text-[11px] text-text-2 overflow-x-auto max-h-36">
+                <pre className="p-3 rounded-md bg-bg-2 border border-border font-mono text-[11px] text-text-2 overflow-x-auto max-h-36">
                   {JSON.stringify(rev.snapshot, null, 2)}
                 </pre>
               </div>
@@ -1009,11 +1006,13 @@ export const FlagDetailPage: React.FC = () => {
 
       {/* TAB 4: FLAG SCHEDULES */}
       {activeTab === 'schedules' && (
-        <div className="bg-bg-1 border border-border rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-border flex items-center justify-between">
+        <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-border bg-bg-2/40 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Clock size={14} className="text-accent" />
-              <h2 className="text-sm font-semibold text-text-1">Scheduled Changes ({activeEnv})</h2>
+              <h2 className="text-xs font-mono uppercase tracking-wider font-semibold text-text-2">
+                Scheduled Changes ({activeEnv})
+              </h2>
             </div>
             <Link to={`/p/${projectKey}/schedules`}>
               <Button variant="secondary" size="sm">Manage Schedules →</Button>
@@ -1050,11 +1049,13 @@ export const FlagDetailPage: React.FC = () => {
 
       {/* TAB 5: GUARDRAILS */}
       {activeTab === 'guardrails' && (
-        <div className="bg-bg-1 border border-border rounded-xl overflow-hidden">
-          <div className="p-4 border-b border-border flex items-center justify-between">
+        <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-border bg-bg-2/40 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <ShieldAlert size={14} className="text-accent" />
-              <h2 className="text-sm font-semibold text-text-1">Rollout Guardrails ({activeEnv})</h2>
+              <h2 className="text-xs font-mono uppercase tracking-wider font-semibold text-text-2">
+                Rollout Guardrails ({activeEnv})
+              </h2>
             </div>
             <Link to={`/p/${projectKey}/guardrails`}>
               <Button variant="secondary" size="sm">Configure Guardrails →</Button>
@@ -1071,7 +1072,7 @@ export const FlagDetailPage: React.FC = () => {
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-text-1">{g.name}</span>
-                      <Badge variant={g.status === 'triggered' ? 'danger' : g.status === 'active' ? 'success' : 'neutral'}>
+                      <Badge variant={g.status === 'triggered' ? 'danger' : g.status === 'armed' ? 'success' : 'neutral'} dot>
                         {g.status}
                       </Badge>
                     </div>
@@ -1091,11 +1092,11 @@ export const FlagDetailPage: React.FC = () => {
 
       {/* Pinned Save Bar */}
       {isDirty && (
-        <div className="fixed bottom-6 right-6 left-6 lg:left-[264px] max-w-4xl mx-auto bg-bg-1 border border-accent/40 rounded-xl p-3.5 shadow-2xl flex items-center justify-between z-40">
-          <div className="flex items-center gap-2 text-xs text-text-1">
+        <div className="fixed bottom-5 right-5 left-5 lg:left-[260px] max-w-4xl mx-auto bg-bg-1 border border-accent/50 rounded-lg px-4 py-3 shadow-2xl flex items-center justify-between z-40">
+          <div className="flex items-center gap-2.5 text-xs text-text-1">
             <span className="w-2 h-2 rounded-full bg-accent animate-pulse" />
             <span>
-              Unsaved changes in <strong className="capitalize">{activeEnv}</strong>.
+              Uncommitted draft changes in <strong className="capitalize font-mono text-accent">{activeEnv}</strong>.
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -1123,18 +1124,15 @@ export const FlagDetailPage: React.FC = () => {
         onClose={() => setIsReviewModalOpen(false)}
         title={requiresApproval ? `Request Approval for ${activeEnv}` : `Commit Changes to ${activeEnv}`}
         description="Inspect configuration diff before submitting."
+        maxWidth="max-w-2xl"
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
-            <div className="p-3 bg-bg-2 border border-border rounded max-h-48 overflow-y-auto">
-              <div className="text-text-3 mb-1">// Current v{currentEnvState?.version}</div>
-              <pre>{JSON.stringify({ enabled: currentEnvState?.enabled, config: currentEnvState?.config }, null, 2)}</pre>
-            </div>
-            <div className="p-3 bg-bg-2 border border-accent/30 rounded max-h-48 overflow-y-auto">
-              <div className="text-accent mb-1">// Proposed Next</div>
-              <pre>{JSON.stringify({ enabled: draftEnabled, config: draftConfig }, null, 2)}</pre>
-            </div>
-          </div>
+          <DiffViewer
+            leftLabel={`// Current Live v${currentEnvState?.version}`}
+            leftState={{ enabled: currentEnvState?.enabled, config: currentEnvState?.config }}
+            rightLabel="// Proposed Next State"
+            rightState={{ enabled: draftEnabled, config: draftConfig }}
+          />
 
           <div>
             <label className="text-xs text-text-2 block mb-1">
@@ -1145,11 +1143,11 @@ export const FlagDetailPage: React.FC = () => {
               value={saveComment}
               onChange={(e) => setSaveComment(e.target.value)}
               placeholder="e.g. Ramp to 25% rollout after canary verification"
-              className="w-full h-8 px-2.5 bg-bg-2 border border-border rounded text-xs text-text-1 focus:outline-none focus:border-accent"
+              className="w-full h-8 px-2.5 bg-bg-2 border border-border rounded-md text-xs text-text-1 focus:outline-none focus:border-accent"
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button variant="ghost" onClick={() => setIsReviewModalOpen(false)}>
               Cancel
             </Button>
@@ -1188,7 +1186,7 @@ export const FlagDetailPage: React.FC = () => {
               ? `Environment '${activeEnv}' requires approval. This will submit a new approval request restoring v${restoreTargetVersion}.`
               : `This will commit a new configuration version restoring v${restoreTargetVersion} in ${activeEnv}.`}
           </p>
-          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button variant="ghost" onClick={() => setRestoreTargetVersion(null)}>Cancel</Button>
             <Button variant="primary" onClick={confirmRestore}>
               {requiresApproval ? 'Submit Restore Approval' : 'Restore Revision'}

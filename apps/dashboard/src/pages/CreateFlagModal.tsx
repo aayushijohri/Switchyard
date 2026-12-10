@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { SlideOver } from '../components/ui/SlideOver.js';
 import { Input } from '../components/ui/Input.js';
 import { Button } from '../components/ui/Button.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { apiRequest } from '../lib/api.js';
 import { Plus, Trash2 } from 'lucide-react';
 
@@ -24,8 +25,8 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
   const [kind, setKind] = useState<'boolean' | 'string' | 'number' | 'json'>('boolean');
   const [tags, setTags] = useState('checkout, web');
   const [variants, setVariants] = useState<Array<{ key: string; value: string }>>([
-    { key: 'blue', value: '#0070F3' },
-    { key: 'green', value: '#10B981' },
+    { key: 'control', value: 'baseline' },
+    { key: 'treatment', value: 'variant-b' },
   ]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -116,7 +117,7 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="Create Feature Flag"
-      description="Flags control runtime execution across development, staging and production."
+      description="Provisions independent OFF states across Development, Staging, and Production."
     >
       <form onSubmit={handleSubmit} className="space-y-4">
         <Input
@@ -131,7 +132,7 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
           placeholder="e.g. new-checkout"
           value={key}
           onChange={(e) => setKey(e.target.value)}
-          helperText="Unique lowercase identifier used in SDK evaluation calls."
+          helperText="Immutable lowercase identifier passed to SDK calls."
           required
         />
         <Input
@@ -156,9 +157,9 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
                 key={k}
                 type="button"
                 onClick={() => setKind(k)}
-                className={`py-1.5 text-xs font-mono rounded border capitalize transition-colors ${
+                className={`py-1.5 text-xs font-mono rounded-md border capitalize transition-colors ${
                   kind === k
-                    ? 'bg-accent/20 border-accent text-accent font-semibold'
+                    ? 'bg-accent-soft border-accent text-accent font-semibold'
                     : 'bg-bg-2 border-border text-text-2 hover:border-border-strong'
                 }`}
               >
@@ -176,7 +177,7 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
               <button
                 type="button"
                 onClick={handleAddVariant}
-                className="text-xs text-accent hover:underline flex items-center gap-1"
+                className="text-xs font-mono text-accent hover:underline flex items-center gap-1"
               >
                 <Plus size={13} /> Add Variant
               </button>
@@ -189,7 +190,7 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
                     value={v.key}
                     onChange={(e) => handleVariantChange(idx, 'key', e.target.value)}
                     placeholder="variant key"
-                    className="w-1/3 h-8 px-2 bg-bg-2 border border-border rounded text-xs font-mono text-text-1"
+                    className="w-1/3 h-8 px-2 bg-bg-2 border border-border rounded-md text-xs font-mono text-text-1"
                     required
                   />
                   <input
@@ -197,7 +198,7 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
                     value={v.value}
                     onChange={(e) => handleVariantChange(idx, 'value', e.target.value)}
                     placeholder={kind === 'json' ? '{"theme": "dark"}' : 'value'}
-                    className="flex-1 h-8 px-2 bg-bg-2 border border-border rounded text-xs font-mono text-text-1"
+                    className="flex-1 h-8 px-2 bg-bg-2 border border-border rounded-md text-xs font-mono text-text-1"
                     required
                   />
                   {variants.length > 2 && (
@@ -215,11 +216,11 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
           </div>
         )}
 
-        <div className="p-3 rounded bg-bg-2 border border-border text-xs text-text-3">
-          Note: Flags are created <strong>OFF</strong> by default in all environments to prevent accidental production exposure.
-        </div>
+        <NoticeBanner variant="info">
+          Flags are initialized <strong>OFF</strong> in all environments to prevent accidental production exposure.
+        </NoticeBanner>
 
-        {error && <div className="p-2.5 rounded bg-danger/10 border border-danger/20 text-danger text-xs">{error}</div>}
+        {error && <NoticeBanner variant="danger">{error}</NoticeBanner>}
 
         <div className="flex justify-end gap-2 pt-4 border-t border-border">
           <Button type="button" variant="ghost" onClick={onClose}>

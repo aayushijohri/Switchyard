@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { NavLink, Outlet, useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -29,6 +29,7 @@ import { apiRequest } from '../../lib/api.js';
 import { Modal } from '../ui/Modal.js';
 import { Input } from '../ui/Input.js';
 import { Button } from '../ui/Button.js';
+import { SwitchyardMark } from '../ui/SwitchyardMark.js';
 
 export const AppShell: React.FC = () => {
   const { user, organization, role, logout } = useAuth();
@@ -36,13 +37,29 @@ export const AppShell: React.FC = () => {
   const { projectKey } = useParams();
   const location = useLocation();
 
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem('switchyard_theme');
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectSlug, setProjectSlug] = useState('');
   const [creatingProject, setCreatingProject] = useState(false);
   const [projectError, setProjectError] = useState('');
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('switchyard_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const { data: projectsData, refetch: refetchProjects } = useQuery({
     queryKey: ['projects'],
@@ -62,9 +79,7 @@ export const AppShell: React.FC = () => {
   const pendingApprovalCount = pendingApprovalsData?.items?.length || 0;
 
   const toggleTheme = () => {
-    const nextTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(nextTheme);
-    document.documentElement.setAttribute('data-theme', nextTheme);
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
   const handleCreateProject = async (e: React.FormEvent) => {
@@ -130,14 +145,15 @@ export const AppShell: React.FC = () => {
     <>
       <div className="flex-1 overflow-y-auto">
         {/* Organization Header */}
-        <div className="h-12 border-b border-border flex items-center justify-between gap-2 px-4 pr-10 lg:pr-4">
+        <div className="h-12 border-b border-border flex items-center justify-between gap-2 px-3.5 pr-10 lg:pr-3.5">
           <Link to={`/p/${currentProjectKey}/overview`} className="flex items-center gap-2.5 overflow-hidden">
-            <div className="w-6 h-6 rounded-md bg-[#C5FF45] text-black flex items-center justify-center font-black text-xs flex-shrink-0">
-              S
+            <SwitchyardMark size={24} />
+            <div className="flex flex-col min-w-0">
+              <span className="font-semibold text-xs tracking-tight truncate text-text-1 leading-tight">
+                {organization?.name || 'Switchyard'}
+              </span>
+              <span className="text-[10px] font-mono text-text-3 leading-none">control-plane</span>
             </div>
-            <span className="font-semibold text-xs tracking-tight truncate text-text-1">
-              {organization?.name || 'Switchyard'}
-            </span>
           </Link>
           <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-bg-2 border border-border text-text-3 flex-shrink-0">
             {role}
@@ -146,8 +162,8 @@ export const AppShell: React.FC = () => {
 
         {/* Project Switcher */}
         <div className="p-3 border-b border-border">
-          <div className="flex items-center justify-between text-[10px] mb-1.5 text-text-3 font-semibold uppercase tracking-wider">
-            <span>Project</span>
+          <div className="flex items-center justify-between text-[10px] mb-1.5 text-text-3 font-mono font-medium uppercase tracking-wider">
+            <span>Active Project</span>
             <button
               type="button"
               onClick={() => setIsNewProjectModalOpen(true)}
@@ -179,10 +195,10 @@ export const AppShell: React.FC = () => {
         </div>
 
         {/* Grouped Navigation */}
-        <nav className="p-2.5 space-y-4" aria-label="Primary navigation">
+        <nav className="py-3 px-2 space-y-4" aria-label="Primary navigation">
           {navGroups.map((group) => (
             <div key={group.label}>
-              <div className="px-2.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-text-3">
+              <div className="px-2.5 mb-1.5 text-[10px] font-mono font-medium uppercase tracking-[0.12em] text-text-3">
                 {group.label}
               </div>
               <div className="space-y-0.5">
@@ -194,10 +210,10 @@ export const AppShell: React.FC = () => {
                       key={item.label}
                       to={item.path}
                       onClick={() => setMobileMenuOpen(false)}
-                      className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      className={`flex items-center justify-between pl-2.5 pr-2 py-1.5 rounded-r-md text-xs transition-colors border-l-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                         isActive
-                          ? 'bg-bg-2 text-text-1 border border-border shadow-xs'
-                          : 'text-text-2 hover:text-text-1 hover:bg-bg-2/50 border border-transparent'
+                          ? 'border-accent bg-bg-2 text-text-1 font-medium'
+                          : 'border-transparent text-text-2 hover:text-text-1 hover:bg-bg-2/50'
                       }`}
                     >
                       <span className="flex items-center gap-2.5">
@@ -205,7 +221,7 @@ export const AppShell: React.FC = () => {
                         <span>{item.label}</span>
                       </span>
                       {item.badge !== undefined && (
-                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-warning/15 text-warning border border-warning/30">
                           {item.badge}
                         </span>
                       )}
@@ -224,14 +240,14 @@ export const AppShell: React.FC = () => {
           to="/team"
           onClick={() => setMobileMenuOpen(false)}
           className={({ isActive }) =>
-            `flex items-center gap-2.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+            `flex items-center gap-2.5 pl-2.5 pr-2 py-1.5 rounded-r-md text-xs border-l-2 transition-colors ${
               isActive
-                ? 'bg-bg-2 text-text-1 border border-border'
-                : 'text-text-2 hover:text-text-1 hover:bg-bg-2/50'
+                ? 'border-accent bg-bg-2 text-text-1 font-medium'
+                : 'border-transparent text-text-2 hover:text-text-1 hover:bg-bg-2/50'
             }`
           }
         >
-          <Users size={14} />
+          <Users size={14} className="text-text-3" />
           <span>Team & Roles</span>
         </NavLink>
 
@@ -248,17 +264,22 @@ export const AppShell: React.FC = () => {
         )}
 
         <div className="pt-2 mt-1 border-t border-border flex items-center justify-between px-2 py-1">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="text-text-3 hover:text-text-1 p-1.5 rounded hover:bg-bg-2 transition"
-            title="Toggle color theme"
-            aria-label="Toggle color theme"
-          >
-            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-xs text-text-2 truncate max-w-[100px]">{user?.name}</span>
+            <span className="w-5 h-5 rounded bg-bg-2 border border-border text-[10px] font-mono text-text-2 flex items-center justify-center flex-shrink-0">
+              {user?.name?.charAt(0)?.toUpperCase() || 'U'}
+            </span>
+            <span className="text-xs text-text-2 truncate max-w-[115px]">{user?.name}</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="text-text-3 hover:text-text-1 p-1.5 rounded hover:bg-bg-2 transition"
+              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
+              aria-label="Toggle color theme"
+            >
+              {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
             <button
               type="button"
               onClick={logout}
@@ -277,7 +298,7 @@ export const AppShell: React.FC = () => {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-bg-0 text-text-1">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex w-[240px] flex-shrink-0 bg-bg-1 border-r border-border flex-col justify-between select-none">
+      <aside className="hidden lg:flex w-[236px] flex-shrink-0 bg-bg-1 border-r border-border flex-col justify-between select-none">
         {sidebarContent}
       </aside>
 
@@ -312,7 +333,7 @@ export const AppShell: React.FC = () => {
             >
               <Menu size={15} />
             </button>
-            <div className="flex items-center gap-2 text-xs text-text-2 font-mono truncate">
+            <div className="flex items-center gap-1.5 text-xs text-text-2 font-mono truncate">
               <span className="text-text-3 hidden sm:inline">{organization?.slug || 'org'}</span>
               <span className="hidden sm:inline text-text-3">/</span>
               <span className="text-text-1 font-medium">{currentProjectKey}</span>
@@ -321,19 +342,28 @@ export const AppShell: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             {pendingApprovalCount > 0 && (
               <Link
                 to={`/p/${currentProjectKey}/approvals`}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-400 text-[11px] font-mono hover:bg-amber-500/15 transition"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-warning/10 border border-warning/30 text-warning text-[11px] font-mono hover:bg-warning/15 transition"
               >
                 <CheckSquare size={12} />
-                <span>{pendingApprovalCount} pending approval{pendingApprovalCount > 1 ? 's' : ''}</span>
+                <span>{pendingApprovalCount} pending</span>
               </Link>
             )}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded bg-bg-2 border border-border text-[11px] font-mono text-text-2 hover:text-text-1 transition"
+              title="Toggle color theme"
+            >
+              {theme === 'dark' ? <Sun size={12} /> : <Moon size={12} />}
+              <span>{theme === 'dark' ? 'Dark' : 'Light'}</span>
+            </button>
             <Link
               to={`/p/${currentProjectKey}/sdk`}
-              className="text-[11px] font-mono px-2.5 py-1 rounded-md bg-bg-2 border border-border text-text-2 hover:text-text-1 transition"
+              className="text-[11px] font-mono px-2.5 py-1 rounded bg-bg-2 border border-border text-text-2 hover:text-text-1 transition"
             >
               SDK Setup
             </Link>
@@ -341,8 +371,10 @@ export const AppShell: React.FC = () => {
         </header>
 
         {/* Scrollable Content Canvas */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 bg-bg-0">
-          <Outlet />
+        <main className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 lg:px-8 bg-bg-0">
+          <div className="max-w-7xl mx-auto">
+            <Outlet />
+          </div>
         </main>
       </div>
 

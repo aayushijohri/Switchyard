@@ -3,36 +3,38 @@ import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 
 export interface BadgeProps {
-  variant?: 'neutral' | 'success' | 'warning' | 'danger' | 'accent' | 'lime';
+  variant?: 'neutral' | 'success' | 'warning' | 'danger' | 'accent' | 'lime' | 'steel';
   dot?: boolean;
   children: React.ReactNode;
   className?: string;
 }
 
 export const Badge: React.FC<BadgeProps> = ({ variant = 'neutral', dot = false, children, className }) => {
-  const styles = {
+  const styles: Record<NonNullable<BadgeProps['variant']>, string> = {
     neutral: 'bg-bg-2 text-text-2 border-border',
-    success: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25',
-    warning: 'bg-amber-500/10 text-amber-400 border-amber-500/25',
-    danger: 'bg-red-500/10 text-red-400 border-red-500/25',
-    accent: 'bg-sky-500/10 text-sky-400 border-sky-500/25',
-    lime: 'bg-[#C5FF45]/10 text-[#C5FF45] border-[#C5FF45]/25',
+    steel: 'bg-bg-2 text-steel border-border-strong',
+    success: 'bg-success/10 text-success border-success/25',
+    warning: 'bg-warning/10 text-warning border-warning/30',
+    danger: 'bg-danger/10 text-danger border-danger/25',
+    accent: 'bg-accent/10 text-accent border-accent/30',
+    lime: 'bg-accent/10 text-accent border-accent/30',
   };
 
-  const dots = {
+  const dots: Record<NonNullable<BadgeProps['variant']>, string> = {
     neutral: 'bg-text-3',
-    success: 'bg-emerald-400',
-    warning: 'bg-amber-400',
-    danger: 'bg-red-400',
-    accent: 'bg-sky-400',
-    lime: 'bg-[#C5FF45]',
+    steel: 'bg-steel',
+    success: 'bg-success',
+    warning: 'bg-warning',
+    danger: 'bg-danger',
+    accent: 'bg-accent',
+    lime: 'bg-accent',
   };
 
   return (
     <span
       className={twMerge(
         clsx(
-          'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-mono border select-none leading-tight',
+          'inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-medium border select-none leading-tight',
           styles[variant],
           className
         )

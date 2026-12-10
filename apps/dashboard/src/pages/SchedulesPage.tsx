@@ -7,6 +7,9 @@ import { formatInTimezone, utcIsoToWallInput, zonedWallTimeToUtcIso } from '../l
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
+import { PageHeader } from '../components/ui/PageHeader.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
+import { EmptyState } from '../components/ui/EmptyState.js';
 
 const TIMEZONES = [
   'UTC',
@@ -148,8 +151,6 @@ export const SchedulesPage: React.FC = () => {
   };
 
   const handleTimezoneSwitch = (nextTz: string) => {
-    // Preserve exact instant when switching display timezone if current wall time is valid;
-    // otherwise keep wall-clock text so user can adjust a DST-shifted hour cleanly.
     if (utcPreview.iso) {
       setScheduledWallTime(utcIsoToWallInput(utcPreview.iso, nextTz));
     }
@@ -234,65 +235,64 @@ export const SchedulesPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-6xl">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-text-1">Scheduled Flag Changes</h1>
-          <p className="text-xs text-text-2 mt-0.5">
-            Schedule timezone-accurate toggles and configuration rollouts with atomic single-worker execution.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="Filter schedules by status"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-8 px-2.5 bg-bg-1 border border-border rounded-md text-xs text-text-1"
-          >
-            <option value="">All Statuses</option>
-            <option value="pending">Pending</option>
-            <option value="completed">Completed</option>
-            <option value="cancelled">Cancelled</option>
-            <option value="failed">Failed</option>
-          </select>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={openCreateModal}
-            disabled={flags.length === 0}
-            className="gap-1.5"
-          >
-            <Plus size={14} /> Schedule Change
-          </Button>
-        </div>
-      </div>
-
-      <div className="bg-bg-1 border border-border rounded-xl overflow-hidden shadow-sm">
-        {isLoading ? (
-          <div className="p-10 text-center text-xs text-text-3">Loading scheduled changes...</div>
-        ) : schedules.length === 0 ? (
-          <div className="p-12 text-center space-y-2">
-            <Clock size={24} className="mx-auto text-text-3" />
-            <p className="text-sm text-text-2">No scheduled flag changes found.</p>
-            <p className="text-xs text-text-3">
-              Due schedules are claimed atomically via PostgreSQL <code className="font-mono">FOR UPDATE SKIP LOCKED</code>.
-            </p>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Release Safety // Timed Transitions"
+        title="Scheduled Flag Changes"
+        description="Schedule IANA timezone-accurate toggles and full JSON config transitions claimed atomically via PostgreSQL SKIP LOCKED."
+        actions={
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Filter schedules by status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="h-8 px-2.5 bg-bg-1 border border-border rounded-md text-xs font-mono text-text-1"
+            >
+              <option value="">All Statuses</option>
+              <option value="pending">Pending</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="failed">Failed</option>
+            </select>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={openCreateModal}
+              disabled={flags.length === 0}
+              className="gap-1.5"
+            >
+              <Plus size={14} /> Schedule Change
+            </Button>
           </div>
+        }
+      />
+
+      <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
+        {isLoading ? (
+          <div className="p-10 text-center text-xs font-mono text-text-3">Loading scheduled changes...</div>
+        ) : schedules.length === 0 ? (
+          <EmptyState
+            icon={<Clock size={16} />}
+            title="No scheduled flag changes"
+            description="Schedule future enable, disable, or rule/rollout changes with DST-safe IANA timezone conversion."
+          />
         ) : (
           <div className="divide-y divide-border text-xs">
             {schedules.map((s) => (
-              <div key={s.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-bg-2/30 transition">
-                <div className="space-y-1.5 min-w-0">
+              <div
+                key={s.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4 hover:bg-bg-2/30 transition-colors"
+              >
+                <div className="space-y-2 min-w-0 flex-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <Link
                       to={`/p/${projectKey}/flags/${s.flagKey}`}
-                      className="font-mono font-semibold text-text-1 hover:text-accent"
+                      className="font-mono font-semibold text-text-1 hover:text-accent text-sm"
                     >
                       {s.flagKey}
                     </Link>
-                    <Badge variant="neutral">{s.envKey}</Badge>
-                    <Badge variant={statusVariant(s.status)} className="uppercase">
+                    <Badge variant="steel">{s.envKey}</Badge>
+                    <Badge variant={statusVariant(s.status)} dot className="uppercase">
                       {s.status}
                     </Badge>
                     <Badge variant="accent" className="uppercase">
@@ -305,31 +305,31 @@ export const SchedulesPage: React.FC = () => {
 
                   {s.comment && <p className="text-text-2">{s.comment}</p>}
 
-                  <div className="text-[11px] font-mono text-text-3 flex flex-wrap gap-x-3 gap-y-1">
+                  <div className="text-[11px] font-mono text-text-3 flex flex-wrap gap-x-4 gap-y-1">
                     <span>
-                      Scheduled: {formatInTimezone(s.scheduledAt, s.timezone)} ({s.timezone})
+                      Scheduled: <strong className="text-text-1">{formatInTimezone(s.scheduledAt, s.timezone)}</strong> ({s.timezone})
                     </span>
                     <span>UTC: {s.scheduledAt}</span>
-                    <span>By {s.creator?.name}</span>
+                    <span>By: {s.creator?.name}</span>
                     <span>Attempts: {s.executionAttempts ?? 0}</span>
                     {s.executedAt && (
-                      <span className="text-emerald-400">
-                        Executed {formatInTimezone(s.executedAt, s.timezone)} (v{s.appliedVersion})
+                      <span className="text-success">
+                        Executed: {formatInTimezone(s.executedAt, s.timezone)} (v{s.appliedVersion})
                       </span>
                     )}
                   </div>
 
                   {s.actionType === 'config_update' && s.proposedConfig && (
                     <details className="text-[11px] font-mono text-text-3">
-                      <summary className="cursor-pointer hover:text-text-1">Inspect scheduled configuration</summary>
-                      <pre className="mt-1.5 p-2.5 rounded bg-bg-2 border border-border text-text-2 overflow-x-auto max-h-36">
+                      <summary className="cursor-pointer hover:text-text-1">Inspect scheduled JSON payload</summary>
+                      <pre className="mt-1.5 p-2.5 rounded-md bg-bg-2 border border-border text-text-2 overflow-x-auto max-h-36">
                         {JSON.stringify(s.proposedConfig, null, 2)}
                       </pre>
                     </details>
                   )}
 
                   {s.lastError && (
-                    <div className="p-2 rounded bg-danger/10 border border-danger/25 text-danger text-[11px] font-mono flex items-start gap-1.5">
+                    <div className="p-2.5 rounded-md bg-danger/10 border border-danger/25 text-danger text-[11px] font-mono flex items-start gap-1.5">
                       <AlertTriangle size={12} className="flex-shrink-0 mt-0.5" />
                       <span>Error: {s.lastError}</span>
                     </div>
@@ -337,7 +337,7 @@ export const SchedulesPage: React.FC = () => {
                 </div>
 
                 {s.status === 'pending' && (
-                  <div className="flex items-center gap-1.5 self-start sm:self-center flex-shrink-0">
+                  <div className="flex items-center gap-1.5 self-start shrink-0">
                     <Button variant="secondary" size="sm" onClick={() => openEditModal(s)} className="gap-1">
                       <Edit3 size={12} /> Edit
                     </Button>
@@ -370,7 +370,7 @@ export const SchedulesPage: React.FC = () => {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title={editingScheduleId ? 'Edit Pending Schedule' : 'Schedule Flag Change'}
-        description="Wall-clock times convert strictly in your chosen IANA timezone into UTC."
+        description="Wall-clock inputs convert strictly in your chosen IANA timezone into UTC."
       >
         <form
           onSubmit={(e) => {
@@ -420,7 +420,7 @@ export const SchedulesPage: React.FC = () => {
                 onClick={() => setActionType('toggle')}
                 className={`py-2 rounded-md border font-mono ${
                   actionType === 'toggle'
-                    ? 'bg-accent/15 border-accent/40 text-accent'
+                    ? 'bg-accent-soft border-accent text-accent font-semibold'
                     : 'bg-bg-2 border-border text-text-3'
                 }`}
               >
@@ -434,7 +434,7 @@ export const SchedulesPage: React.FC = () => {
                 }}
                 className={`py-2 rounded-md border font-mono ${
                   actionType === 'config_update'
-                    ? 'bg-accent/15 border-accent/40 text-accent'
+                    ? 'bg-accent-soft border-accent text-accent font-semibold'
                     : 'bg-bg-2 border-border text-text-3'
                 }`}
               >
@@ -451,7 +451,7 @@ export const SchedulesPage: React.FC = () => {
                 onClick={() => setProposedEnabled(true)}
                 className={`py-2 rounded-md border font-mono ${
                   proposedEnabled
-                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                    ? 'bg-success/15 border-success/40 text-success font-semibold'
                     : 'bg-bg-2 border-border text-text-3'
                 }`}
               >
@@ -461,7 +461,7 @@ export const SchedulesPage: React.FC = () => {
                 type="button"
                 onClick={() => setProposedEnabled(false)}
                 className={`py-2 rounded-md border font-mono ${
-                  !proposedEnabled ? 'bg-red-500/15 border-red-500/40 text-red-400' : 'bg-bg-2 border-border text-text-3'
+                  !proposedEnabled ? 'bg-danger/15 border-danger/40 text-danger font-semibold' : 'bg-bg-2 border-border text-text-3'
                 }`}
               >
                 Disable Flag (OFF)
@@ -482,7 +482,7 @@ export const SchedulesPage: React.FC = () => {
                 </button>
               </div>
               <textarea
-                rows={7}
+                rows={6}
                 value={proposedConfigText}
                 onChange={(e) => setProposedConfigText(e.target.value)}
                 placeholder='{"offVariant":"false","fallthrough":{"type":"variant","variant":"true"},"rules":[]}'
@@ -521,10 +521,10 @@ export const SchedulesPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="p-2.5 rounded bg-bg-2 border border-border text-[11px] font-mono">
+          <div className="p-2.5 rounded-md bg-bg-2 border border-border text-[11px] font-mono">
             {utcPreview.iso ? (
               <span className="text-text-2">
-                Converted UTC Execution: <strong className="text-text-1">{utcPreview.iso}</strong>
+                Converted UTC Execution: <strong className="text-accent">{utcPreview.iso}</strong>
               </span>
             ) : (
               <span className="text-danger">{utcPreview.error}</span>
@@ -542,9 +542,7 @@ export const SchedulesPage: React.FC = () => {
             />
           </div>
 
-          {errorMsg && (
-            <div className="p-2.5 rounded-md bg-danger/10 border border-danger/25 text-danger">{errorMsg}</div>
-          )}
+          {errorMsg && <NoticeBanner variant="danger">{errorMsg}</NoticeBanner>}
 
           <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button type="button" variant="ghost" onClick={() => setIsModalOpen(false)}>

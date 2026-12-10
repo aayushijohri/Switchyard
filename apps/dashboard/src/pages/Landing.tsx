@@ -14,8 +14,10 @@ import {
   FileText,
   ChevronRight,
   Play,
+  ShieldCheck,
 } from 'lucide-react';
 import { DEMO_URL } from '../lib/env.js';
+import { SwitchyardMark } from '../components/ui/SwitchyardMark.js';
 
 export const LandingPage: React.FC = () => {
   // Hero Interactive State
@@ -38,7 +40,16 @@ export const LandingPage: React.FC = () => {
   const [showcaseRollout, setShowcaseRollout] = useState<number>(35);
   const [showcaseToggle, setShowcaseToggle] = useState<boolean>(true);
 
-  // Deterministic 10,000-bucket simulation calculation
+  const heroTopicCaption: Record<typeof heroTopic, string> = {
+    flags: 'Typed boolean, string, number, and JSON flags evaluated deterministically without redeploys.',
+    rollouts: '10,000 discrete SHA-256 hash buckets expand cohorts monotonically with zero user flicker.',
+    killswitch: 'Circuit-break failing releases globally to designated safe off-variants.',
+    local: 'Evaluate cached snapshots synchronously in process memory via ETag 304 polling.',
+    isolation: 'Cryptographically separate Development, Staging, and Production keys and rules.',
+    audit: 'Optimistic version locking (HTTP 409), revision diffs, and append-only audit trails.',
+  };
+
+  // Deterministic 10,000-bucket preview calculation
   const getBucket = (key: string, salt: string): number => {
     let hash = 0;
     const str = `${salt}:${key}`;
@@ -63,32 +74,31 @@ export const LandingPage: React.FC = () => {
     }
   };
 
-  // Proof Section Data (Inspired by Savage X Fenty customer proof layout)
   const proofItems = [
     {
       id: 'rollouts',
       label: 'DETERMINISTIC ROLLOUTS',
       title: 'Deterministic hash bucketing guarantees zero user flicker across releases.',
       quote:
-        'Switchyard partitions traffic into 10,000 discrete integer buckets using SHA-256. A user in the 5% tier is guaranteed to stay enabled when rolling out to 25%, with zero cross-environment drift or database round-trips.',
-      author: 'Senior Systems Architect',
+        'Switchyard partitions traffic into 10,000 discrete integer buckets using SHA-256. A user in the 5% tier stays enabled when ramping to 25%, with monotonic stability and zero database round-trips.',
+      author: 'Evaluation Engine Specification',
       metricNumber: '10,000',
-      metricLabel: 'Discrete SHA-256 buckets with 0% cohort churn',
-      secondaryStat: '~0.4–7 μs',
-      secondaryLabel: 'Measured in-memory evaluation (Node v22)',
+      metricLabel: 'Discrete SHA-256 buckets with monotonic expansion',
+      secondaryStat: '0.38–7.05 μs',
+      secondaryLabel: 'Measured in-memory eval (Node v22)',
       tag: 'MATHEMATICAL STABILITY',
     },
     {
       id: 'killswitch',
       label: 'CIRCUIT BREAKER',
-      title: 'Kill switch halts incidents without redeploying your service.',
+      title: 'Kill switches and telemetry guardrails halt regressions without redeploying.',
       quote:
-        'When a regression is detected in production, flipping the flag immediately sets enabled=false for incoming evaluations. Connected SDKs pick up the updated snapshot within the bounded cache + poll interval.',
-      author: 'Principal Reliability Engineer',
+        'When a release degrades error rates or p95 latency across verified SDK telemetry windows, guardrails atomically transition to triggered and roll back to the previous safe revision.',
+      author: 'Guardrail Safety Pipeline',
       metricNumber: '2s + Poll',
       metricLabel: 'Bounded multi-instance snapshot propagation',
-      secondaryStat: '100%',
-      secondaryLabel: 'Reliable fallback to designated off-variant',
+      secondaryStat: 'DDSketch',
+      secondaryLabel: 'Mergeable histogram p95 guardrail aggregation',
       tag: 'FAIL-SAFE RECOVERY',
     },
     {
@@ -96,81 +106,80 @@ export const LandingPage: React.FC = () => {
       label: 'TENANT ISOLATION',
       title: 'Cryptographic organization boundaries and environment-scoped keys.',
       quote:
-        'Multi-tenant projects enforce strict schema and token isolation. Server keys generated for staging cannot query or evaluate production flags, preventing costly misconfigurations from ever affecting live customers.',
-      author: 'Security & Infrastructure Lead',
-      metricNumber: '100%',
-      metricLabel: 'Project & environment cryptographic isolation',
-      secondaryStat: 'SHA-256',
-      secondaryLabel: 'One-way API key hashing at rest in PostgreSQL',
+        'Multi-tenant projects enforce strict tenant isolation and separated key scopes. Publishable browser keys (sy_cli_) run server-side evaluation only without exposing internal targeting rules.',
+      author: 'Security Architecture',
+      metricNumber: 'SHA-256',
+      metricLabel: 'One-way API key hashing at rest in PostgreSQL',
+      secondaryStat: '<= 5s TTL',
+      secondaryLabel: 'Cross-instance key revocation guarantee',
       tag: 'ZERO-TRUST BOUNDARY',
     },
     {
       id: 'audit',
       label: 'AUDIT REVISIONS',
-      title: 'Every flag mutation logged with full JSON diff and actor attribution.',
+      title: 'Every flag mutation logged with full JSON diff, approvals, and revision history.',
       quote:
-        'Switchyard records optimistic concurrency versions on every rule change. If two engineers edit the same flag simultaneously, the second edit receives a 409 Conflict with the exact revision history.',
-      author: 'Staff Platform Engineer',
-      metricNumber: '100%',
-      metricLabel: 'Audited configuration history with rollback diffs',
-      secondaryStat: '409 HTTP',
-      secondaryLabel: 'Optimistic locking prevents silent overwrites',
+        'Switchyard enforces optimistic concurrency checks (HTTP 409) on every environment mutation, configurable production peer approvals with separation of duties, and full before/after audit records.',
+      author: 'Governance & Change Control',
+      metricNumber: '409 HTTP',
+      metricLabel: 'Optimistic locking rejects stale concurrent edits',
+      secondaryStat: 'FOR UPDATE',
+      secondaryLabel: 'Serialized Postgres transactions & audit trail',
       tag: 'AUDIT & COMPLIANCE',
     },
   ];
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#121316] text-[#ECEEF2] font-sans selection:bg-[#C5FF45] selection:text-black">
+    <div className="min-h-screen overflow-x-hidden bg-[#0B0C0E] text-[#F2F4F7] font-sans selection:bg-[#F59E0B] selection:text-[#0B0C0E]">
       {/* =========================================================================
           SECTION 1: NAVIGATION
           ========================================================================= */}
-      <header className="sticky top-0 z-50 bg-[#121316]/95 backdrop-blur-md border-b border-[#23272E]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-[72px] flex items-center justify-between gap-4">
-          {/* Logo & Brand Identity */}
-          <Link to="/" className="flex items-center gap-3 group">
-            <div className="w-9 h-9 rounded-xl bg-[#C5FF45] text-black flex items-center justify-center font-black text-lg shadow-sm group-hover:scale-105 transition-transform">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-                <line x1="4" y1="22" x2="4" y2="15" />
-              </svg>
-            </div>
+      <header className="sticky top-0 z-50 bg-[#0B0C0E]/92 backdrop-blur-md border-b border-[#232730]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          <Link to="/" className="flex items-center gap-2.5 sm:gap-3 group shrink-0">
+            <SwitchyardMark size={34} className="rounded-lg transition-transform group-hover:scale-105" />
             <div className="flex flex-col">
-              <span className="font-extrabold text-xl tracking-tight text-white leading-none">Switchyard</span>
-              <span className="text-[10px] uppercase font-mono tracking-wider text-[#A3A9B5] mt-0.5">Control Runtime</span>
+              <span className="font-bold text-base sm:text-lg tracking-tight text-[#F2F4F7] leading-none whitespace-nowrap">
+                Switchyard
+              </span>
+              <span className="hidden sm:block text-[10px] font-mono uppercase tracking-[0.14em] text-[#8E96A5] mt-1 whitespace-nowrap">
+                Release Control Plane
+              </span>
             </div>
           </Link>
 
-          {/* Desktop Navigation Links */}
-          <nav className="hidden md:flex items-center gap-8 text-xs font-semibold uppercase tracking-wider text-[#A3A9B5]">
-            <a href="#showcase" className="hover:text-white transition">Product</a>
-            <a href="#proof" className="hover:text-white transition">Proof</a>
-            <a href="#workflow" className="hover:text-white transition">Workflow</a>
-            <a href="#resources" className="hover:text-white transition">Resources</a>
+          <nav className="hidden md:flex items-center gap-6 lg:gap-8 text-xs font-medium tracking-wide text-[#9DA5B4]">
+            <a href="#showcase" className="hover:text-[#F2F4F7] transition whitespace-nowrap">Capabilities</a>
+            <a href="#proof" className="hover:text-[#F2F4F7] transition whitespace-nowrap">Guarantees</a>
+            <a href="#workflow" className="hover:text-[#F2F4F7] transition whitespace-nowrap">Workflow</a>
+            <a href="#resources" className="hover:text-[#F2F4F7] transition whitespace-nowrap">Docs</a>
             {DEMO_URL && (
               <a
                 href={DEMO_URL}
                 target="_blank"
                 rel="noreferrer"
-                className="hover:text-[#C5FF45] transition flex items-center gap-1.5 text-white/90"
+                className="hover:text-[#F59E0B] transition flex items-center gap-1.5 text-[#F2F4F7] whitespace-nowrap"
               >
-                <span>Demo Store</span>
-                <ExternalLink size={12} className="text-[#C5FF45]" />
+                <span>Live Demo</span>
+                <ExternalLink size={12} className="text-[#F59E0B]" />
               </a>
             )}
           </nav>
 
-          {/* Navigation CTAs */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <Link
               to="/login"
-              className="text-xs font-semibold text-[#ECEEF2] hover:text-white px-3.5 py-2 rounded-full hover:bg-[#1C1F26] transition"
+              className="text-xs font-medium text-[#D1D6DF] hover:text-white px-2.5 sm:px-3.5 py-2 rounded-md hover:bg-[#171A20] transition whitespace-nowrap"
             >
               Sign In
             </Link>
-            <Link to="/signup">
-              <button className="bg-[#C5FF45] hover:bg-[#b8f536] text-black font-extrabold text-xs sm:text-sm px-5 py-2.5 rounded-full transition-all shadow-sm hover:shadow-lg hover:shadow-[#C5FF45]/25 flex items-center gap-2">
+            <Link to="/signup" className="shrink-0">
+              <button
+                type="button"
+                className="bg-[#F59E0B] hover:bg-[#FBBF24] text-[#0B0C0E] font-bold text-xs px-3.5 sm:px-4 py-2 rounded-md transition-colors shadow-sm flex items-center gap-1.5 sm:gap-2 whitespace-nowrap"
+              >
                 <span>Get Started</span>
-                <ArrowRight size={14} strokeWidth={2.5} />
+                <ArrowRight size={13} strokeWidth={2.5} />
               </button>
             </Link>
           </div>
@@ -178,34 +187,35 @@ export const LandingPage: React.FC = () => {
       </header>
 
       {/* =========================================================================
-          SECTION 2: HERO SECTION (LaunchDarkly Caliber Editorial Composition)
+          SECTION 2: HERO SECTION — SIGNAL ROUTING CONTROL PLANE
           ========================================================================= */}
-      <section className="relative pt-16 pb-24 overflow-hidden border-b border-[#23272E]">
-        {/* Subtle grid background texture */}
-        <div className="absolute inset-0 bg-[linear-gradient(to_right,#1E212815_1px,transparent_1px),linear-gradient(to_bottom,#1E212815_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)] pointer-events-none" />
+      <section className="relative pt-14 pb-20 lg:pt-20 lg:pb-24 overflow-hidden border-b border-[#232730]">
+        {/* Architectural drafting grid + subtle warm signal horizon */}
+        <div className="absolute inset-0 bg-[linear-gradient(to_right,#262b352e_1px,transparent_1px),linear-gradient(to_bottom,#262b352e_1px,transparent_1px)] bg-[size:3.5rem_3.5rem] [mask-image:radial-gradient(ellipse_75%_60%_at_50%_0%,#000_65%,transparent_100%)] pointer-events-none" />
+        <div className="absolute inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,rgba(245,158,11,0.08),transparent_70%)] pointer-events-none" />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-          {/* Hero Header */}
           <div className="text-center max-w-4xl mx-auto">
-            {/* Pill Topic Filters (LaunchDarkly Screenshot 4 pattern) */}
-            <div className="inline-flex flex-wrap items-center justify-center gap-2 mb-8 bg-[#181A20] p-1.5 rounded-full border border-[#2B303B]">
+            {/* Routing Signal Pills */}
+            <div className="inline-flex flex-wrap items-center justify-center gap-1.5 mb-7 bg-[#111317] p-1 rounded-lg border border-[#262B35]">
               {(
                 [
                   { id: 'flags', label: 'Feature Flags' },
                   { id: 'rollouts', label: 'Progressive Rollouts' },
                   { id: 'killswitch', label: 'Kill Switch' },
-                  { id: 'local', label: 'Local SDK Evaluation' },
-                  { id: 'isolation', label: 'Environment Isolation' },
+                  { id: 'local', label: 'Local SDK Eval' },
+                  { id: 'isolation', label: 'Env Isolation' },
                   { id: 'audit', label: 'Audit Trail' },
                 ] as const
               ).map((topic) => (
                 <button
                   key={topic.id}
+                  type="button"
                   onClick={() => setHeroTopic(topic.id)}
-                  className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                  className={`px-3.5 py-1.5 rounded-md text-xs font-mono transition-colors ${
                     heroTopic === topic.id
-                      ? 'bg-[#C5FF45] text-black shadow-sm'
-                      : 'text-[#A3A9B5] hover:text-white hover:bg-[#23272F]'
+                      ? 'bg-[#F59E0B] text-[#0B0C0E] font-semibold'
+                      : 'text-[#9DA5B4] hover:text-white hover:bg-[#171A20]'
                   }`}
                 >
                   {topic.label}
@@ -213,196 +223,207 @@ export const LandingPage: React.FC = () => {
               ))}
             </div>
 
-            {/* Oversized Editorial Headline */}
-            <h1 className="text-5xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight text-white leading-[1.08] mb-6">
+            <h1 className="text-4xl sm:text-6xl lg:text-7xl font-bold tracking-[-0.03em] text-[#F2F4F7] leading-[1.05] mb-5">
               Control every release.
               <br />
-              <span className="text-[#C5FF45]">Own every change.</span>
+              <span className="text-[#F59E0B]">Own every switch.</span>
             </h1>
 
-            {/* Subtitle */}
-            <p className="text-lg sm:text-xl text-[#A3A9B5] max-w-2xl mx-auto mb-9 font-normal leading-relaxed">
-              Feature management and remote configuration for modern software teams.
-              Roll out gradually, target precisely, and change application behaviour without redeploying.
+            <p className="text-base sm:text-lg text-[#9DA5B4] max-w-2xl mx-auto mb-3 font-normal leading-relaxed">
+              Deterministic feature management, remote configuration, and telemetry-gated release safety
+              for engineering teams shipping without redeploys.
+            </p>
+            <p className="text-xs font-mono text-[#F59E0B]/90 max-w-xl mx-auto mb-9 min-h-[1.25rem]">
+              {heroTopicCaption[heroTopic]}
             </p>
 
-            {/* Quickstart Form / CTA */}
+            {/* Quickstart Copy + Primary CTA */}
             <div className="max-w-lg mx-auto flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-14">
               <div className="relative flex-1 min-w-0">
                 <input
                   type="text"
                   readOnly
+                  aria-label="Install Switchyard Node SDK"
                   value="npm i @switchyard/sdk-node"
-                  className="w-full h-12 bg-[#181A20] border border-[#2B303B] rounded-full pl-5 pr-12 text-xs font-mono text-[#ECEEF2] focus:outline-none"
+                  className="w-full h-11 bg-[#111317] border border-[#2B313D] rounded-md pl-4 pr-11 text-xs font-mono text-[#F2F4F7] focus:outline-none focus:border-[#F59E0B]"
                 />
                 <button
                   type="button"
                   onClick={() => copyToClipboard('npm i @switchyard/sdk-node', 'install')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 text-[#A3A9B5] hover:text-[#C5FF45] transition"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-[#9DA5B4] hover:text-[#F59E0B] transition"
                   title="Copy install command"
                   aria-label="Copy install command"
                 >
-                  {copiedInstall ? <Check size={15} className="text-[#C5FF45]" /> : <Copy size={15} />}
+                  {copiedInstall ? <Check size={15} className="text-[#22C55E]" /> : <Copy size={15} />}
                 </button>
               </div>
               <Link to="/signup" className="w-full sm:w-auto shrink-0">
                 <button
                   type="button"
-                  className="w-full h-12 bg-[#C5FF45] hover:bg-[#b8f536] text-black font-extrabold text-sm px-6 rounded-full transition-all shadow-md hover:shadow-lg hover:shadow-[#C5FF45]/25 flex items-center justify-center gap-2 whitespace-nowrap"
+                  className="w-full h-11 bg-[#F59E0B] hover:bg-[#FBBF24] text-[#0B0C0E] font-bold text-xs sm:text-sm px-6 rounded-md transition-colors flex items-center justify-center gap-2 whitespace-nowrap"
                 >
-                  <span>Get Started</span>
+                  <span>Start Building</span>
                   <ArrowRight size={15} strokeWidth={2.5} />
                 </button>
               </Link>
             </div>
           </div>
 
-          {/* Hero Realistic Control Center UI Composition (Inspired by Screenshot 4 dashboard) */}
-          <div className="mt-4 rounded-3xl bg-[#16181D] border border-[#2B303B] shadow-2xl p-6 sm:p-8 overflow-hidden relative">
-            {/* Top Bar of Control Center */}
-            <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-[#23272E]">
+          {/* Interactive Switchyard Signal Junction Console */}
+          <div className="rounded-xl bg-[#111317] border border-[#2B313D] shadow-2xl overflow-hidden">
+            {/* Signal Track Header */}
+            <div className="px-5 py-3.5 bg-[#171A20] border-b border-[#262B35] flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="w-3 h-3 rounded-full bg-[#F2555A]" />
-                <div className="w-3 h-3 rounded-full bg-[#F5A524]" />
-                <div className="w-3 h-3 rounded-full bg-[#3DD68C]" />
-                <span className="text-xs font-mono text-[#A3A9B5] ml-2">switchyard-console // production-cluster-01</span>
-              </div>
-              <div className="flex items-center gap-3 text-xs font-mono">
-                <span className="px-3 py-1 rounded-full bg-[#1F242D] text-[#38BDF8] border border-[#2B303B] flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] animate-pulse" />
-                  SDK Engine Active
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#0B0C0E] border border-[#262B35] text-[11px] font-mono text-[#F59E0B]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                  INTERLOCK LIVE
                 </span>
-                <span className="px-3 py-1 rounded-full bg-[#1F242D] text-[#C5FF45] border border-[#2B303B]">
+                <span className="text-xs font-mono text-[#9DA5B4]">
+                  switchyard-runtime // route-junction-01
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px] font-mono">
+                <span className="px-2.5 py-1 rounded bg-[#0B0C0E] text-[#9DA5B4] border border-[#262B35]">
+                  snapshot: v14
+                </span>
+                <span className="px-2.5 py-1 rounded bg-[#0B0C0E] text-[#22C55E] border border-[#262B35]">
                   ETag 304 Polling
                 </span>
               </div>
             </div>
 
-            {/* Interactive Grid of Hero Controls */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-6">
-              {/* Flag Configurator Card (Left Col - 7 cols) */}
-              <div className="lg:col-span-7 bg-[#1A1D24] rounded-2xl p-5 border border-[#262B35]">
-                <div className="flex items-center justify-between mb-5">
+            {/* Interactive Split Console */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#262B35]">
+              {/* Left 7 Cols: Flag Configurator */}
+              <div className="lg:col-span-7 p-6 space-y-5">
+                <div className="flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-lg bg-[#252A35] flex items-center justify-center text-[#C5FF45]">
-                      <Sliders size={18} />
+                    <div className="w-9 h-9 rounded-md bg-[#171A20] border border-[#2B313D] flex items-center justify-center text-[#F59E0B]">
+                      <Sliders size={16} />
                     </div>
                     <div>
-                      <h3 className="text-sm font-bold text-white font-mono">express-checkout-v2</h3>
-                      <p className="text-xs text-[#A3A9B5]">Remote Feature Flag • Production Environment</p>
+                      <h3 className="text-sm font-semibold text-white font-mono">express-checkout-v2</h3>
+                      <p className="text-xs text-[#8E96A5]">Production Environment • SHA-256 Cohort Router</p>
                     </div>
                   </div>
-                  {/* Interactive Kill Switch Toggle */}
                   <button
                     type="button"
                     aria-label="Toggle demo feature flag"
                     onClick={() => setHeroToggle(!heroToggle)}
-                    className={`relative inline-flex h-7 w-14 shrink-0 items-center rounded-full transition-colors ${
-                      heroToggle ? 'bg-[#C5FF45]' : 'bg-[#323843]'
+                    className={`relative inline-flex h-6 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      heroToggle ? 'bg-[#F59E0B]' : 'bg-[#262B35]'
                     }`}
                   >
                     <span
-                      className={`inline-block h-5 w-5 transform rounded-full bg-black transition-transform ${
-                        heroToggle ? 'translate-x-8' : 'translate-x-1'
+                      className={`inline-block h-4 w-4 transform rounded-full transition-transform ${
+                        heroToggle ? 'translate-x-7 bg-[#0B0C0E]' : 'translate-x-1 bg-[#9DA5B4]'
                       }`}
                     />
                   </button>
                 </div>
 
-                {/* Percentage Rollout Slider */}
-                <div className="space-y-3 mb-6 bg-[#13151A] p-4 rounded-xl border border-[#23272E]">
-                  <div className="flex items-center justify-between text-xs font-semibold">
-                    <span className="text-[#ECEEF2]">Targeting Rollout Percentage</span>
-                    <span className="text-[#C5FF45] font-mono font-bold text-sm">{heroRollout}%</span>
+                {/* Rollout Track Dial */}
+                <div className="bg-[#0B0C0E] p-4 rounded-lg border border-[#262B35] space-y-3">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="text-[#D1D6DF]">Percentage Rollout Allocation</span>
+                    <span className="text-[#F59E0B] font-bold">{heroRollout}% ({heroRollout * 100} bp)</span>
                   </div>
                   <input
                     type="range"
+                    aria-label="Demo rollout percentage"
                     min="0"
                     max="100"
                     step="5"
                     value={heroRollout}
                     onChange={(e) => setHeroRollout(Number(e.target.value))}
-                    className="w-full accent-[#C5FF45] cursor-pointer"
+                    className="w-full accent-[#F59E0B] cursor-pointer"
                   />
-                  <div className="flex justify-between text-[10px] font-mono text-[#A3A9B5]">
-                    <span>0% (Kill switch)</span>
+                  {/* Visual track switch proportion */}
+                  <div className="h-2 w-full rounded bg-[#171A20] overflow-hidden flex">
+                    <div
+                      className="bg-[#F59E0B] transition-all duration-200"
+                      style={{ width: `${heroToggle ? heroRollout : 0}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[10px] font-mono text-[#6C7486]">
+                    <span>0% Off</span>
                     <span>25% Canary</span>
-                    <span>50% Ring</span>
+                    <span>50% Split</span>
                     <span>100% GA</span>
                   </div>
                 </div>
 
-                {/* Test User Evaluation Input */}
-                <div className="bg-[#13151A] p-4 rounded-xl border border-[#23272E]">
-                  <div className="text-xs font-semibold text-[#ECEEF2] mb-2 flex items-center justify-between">
-                    <span>Evaluate User Identifier</span>
-                    <span className="text-[10px] font-mono text-[#A3A9B5]">SHA-256 Hash Ring</span>
+                {/* User Key Input & Bucket Calculation */}
+                <div className="bg-[#0B0C0E] p-4 rounded-lg border border-[#262B35]">
+                  <div className="text-xs font-mono text-[#D1D6DF] mb-2 flex items-center justify-between">
+                    <span>Evaluate Context Key</span>
+                    <span className="text-[10px] text-[#6C7486]">SHA-256(salt + key) mod 10000</span>
                   </div>
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                     <input
                       type="text"
+                      aria-label="Evaluation user key"
                       value={heroUserKey}
                       onChange={(e) => setHeroUserKey(e.target.value)}
-                      className="flex-1 min-w-0 bg-[#1A1D24] border border-[#2B303B] rounded-lg px-3 py-2 text-xs font-mono text-[#ECEEF2] focus:outline-none focus:border-[#C5FF45]"
-                      placeholder="user_key..."
+                      className="flex-1 min-w-0 h-9 bg-[#171A20] border border-[#2B313D] rounded-md px-3 text-xs font-mono text-[#F2F4F7] focus:outline-none focus:border-[#F59E0B]"
+                      placeholder="usr_checkout_92"
                     />
-                    <div className="px-3 py-2 rounded-lg bg-[#252A35] text-xs font-mono text-[#A3A9B5] shrink-0 text-center">
-                      Bucket: <span className="text-white font-bold">{heroBucket}</span> / 10000
+                    <div className="px-3 h-9 rounded-md bg-[#171A20] border border-[#2B313D] text-xs font-mono text-[#9DA5B4] shrink-0 flex items-center justify-center">
+                      Bucket: <span className="text-[#F59E0B] font-bold ml-1.5">{heroBucket}</span>
+                      <span className="text-[#6C7486] ml-1">/ 10000</span>
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Live Evaluation Telemetry (Right Col - 5 cols) */}
-              <div className="lg:col-span-5 flex flex-col gap-4">
-                {/* Real-time Status Card */}
+              {/* Right 5 Cols: Routing Readout + Spec Telemetry */}
+              <div className="lg:col-span-5 p-6 bg-[#0E1014] flex flex-col justify-between gap-4">
                 <div
-                  className={`p-5 rounded-2xl border transition-all ${
+                  className={`p-5 rounded-lg border transition-colors ${
                     heroIsInCohort
-                      ? 'bg-[#182618] border-[#3DD68C]/40 text-[#ECEEF2]'
-                      : 'bg-[#241A1C] border-[#F2555A]/30 text-[#ECEEF2]'
+                      ? 'bg-[#22C55E]/10 border-[#22C55E]/35'
+                      : 'bg-[#EF4444]/10 border-[#EF4444]/35'
                   }`}
                 >
                   <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs uppercase tracking-wider font-mono text-[#A3A9B5]">
-                      Local In-Memory Decision
+                    <span className="text-[11px] uppercase tracking-wider font-mono text-[#9DA5B4]">
+                      Local Switch Decision
                     </span>
                     <span
-                      className={`px-2.5 py-0.5 rounded-full text-xs font-extrabold uppercase font-mono ${
-                        heroIsInCohort ? 'bg-[#3DD68C] text-black' : 'bg-[#F2555A] text-white'
+                      className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+                        heroIsInCohort ? 'bg-[#22C55E] text-[#0B0C0E]' : 'bg-[#EF4444] text-white'
                       }`}
                     >
-                      {heroIsInCohort ? 'ENABLED' : 'DISABLED'}
+                      {heroIsInCohort ? 'TRACK B: ON' : 'TRACK A: OFF'}
                     </span>
                   </div>
-                  <p className="text-sm font-semibold mb-2">
+                  <p className="text-sm font-medium text-white mb-3 leading-snug">
                     {heroIsInCohort
-                      ? `User "${heroUserKey}" is inside the ${heroRollout}% progressive rollout.`
+                      ? `Context "${heroUserKey}" routes to treatment (${heroRollout}% rollout threshold).`
                       : !heroToggle
-                      ? 'Feature is killed globally. Safe offVariant served.'
-                      : `User "${heroUserKey}" bucket (${heroBucket}) exceeds current ${heroRollout}% threshold.`}
+                      ? 'Kill switch active. Requests route deterministically to designated offVariant.'
+                      : `Context "${heroUserKey}" bucket (${heroBucket}) is outside current ${heroRollout}% cohort.`}
                   </p>
-                  <div className="flex items-center gap-4 text-xs font-mono text-[#A3A9B5] pt-2 border-t border-white/10">
-                    <div>
-                      Mode: <span className="text-[#C5FF45] font-bold">In-Memory Sync</span>
-                    </div>
-                    <div>
-                      Network IO: <span className="text-white font-bold">0 calls</span>
-                    </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-[#9DA5B4] pt-3 border-t border-white/10">
+                    <span>Engine: <strong className="text-[#F59E0B]">@switchyard/eval-core</strong></span>
+                    <span>Network IO: <strong className="text-white">0 calls</strong></span>
                   </div>
                 </div>
 
-                {/* Telemetry Metric Widgets */}
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-[#1A1D24] p-4 rounded-xl border border-[#262B35]">
-                    <span className="text-[11px] text-[#A3A9B5] block mb-1">Local Evaluation</span>
-                    <span className="text-2xl font-black text-white font-mono">~0.4–7 μs</span>
-                    <span className="text-[10px] text-[#3DD68C] block mt-1">In-Memory Cache</span>
+                  <div className="bg-[#111317] p-3.5 rounded-lg border border-[#262B35]">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#6C7486] block mb-1">
+                      In-Memory Eval
+                    </span>
+                    <span className="text-xl font-bold text-white font-mono tabular-nums">0.38–7.05 μs</span>
+                    <span className="text-[11px] text-[#22C55E] block mt-0.5 font-mono">Measured batch benchmark</span>
                   </div>
-                  <div className="bg-[#1A1D24] p-4 rounded-xl border border-[#262B35]">
-                    <span className="text-[11px] text-[#A3A9B5] block mb-1">Bucket Precision</span>
-                    <span className="text-2xl font-black text-[#C5FF45] font-mono">10,000</span>
-                    <span className="text-[10px] text-[#A3A9B5] block mt-1">Discrete Hash Ring</span>
+                  <div className="bg-[#111317] p-3.5 rounded-lg border border-[#262B35]">
+                    <span className="text-[10px] font-mono uppercase tracking-wider text-[#6C7486] block mb-1">
+                      Hash Precision
+                    </span>
+                    <span className="text-xl font-bold text-[#F59E0B] font-mono tabular-nums">10,000 bp</span>
+                    <span className="text-[11px] text-[#9DA5B4] block mt-0.5 font-mono">Monotonic SHA-256 ring</span>
                   </div>
                 </div>
               </div>
@@ -412,89 +433,97 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* =========================================================================
-          SECTION 3: CREATIVE EDITORIAL CARDS (LaunchDarkly Screenshot 1 & 4)
+          SECTION 3: ARCHITECTURAL CAPABILITY CARDS (SWITCHYARD MOTIFS)
           ========================================================================= */}
-      <section className="py-20 lg:py-24 bg-[#121316] relative border-b border-[#23272E]">
+      <section className="py-20 lg:py-24 bg-[#0B0C0E] relative border-b border-[#232730]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          {/* Section Heading */}
-          <div className="mb-14">
-            <span className="text-xs uppercase font-mono tracking-widest text-[#C5FF45] block mb-3">
-              Engineering Architecture
-            </span>
-            <h2 className="text-4xl sm:text-5xl font-extrabold text-white tracking-tight leading-tight">
-              Built for production systems
-              <br />
-              and autonomous agents.
-            </h2>
+          <div className="mb-12 flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div>
+              <span className="text-[11px] font-mono uppercase tracking-[0.14em] text-[#F59E0B] block mb-2.5">
+                Control Plane & Data Plane
+              </span>
+              <h2 className="text-3xl sm:text-5xl font-bold text-white tracking-tight leading-[1.1]">
+                Built for deterministic routing
+                <br />
+                and production release safety.
+              </h2>
+            </div>
+            <p className="text-sm text-[#9DA5B4] max-w-sm leading-relaxed">
+              Separate control-plane governance in PostgreSQL from microsecond local evaluation in your application processes.
+            </p>
           </div>
 
-          {/* Asymmetric 3-Card Creative Composition */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-8">
-            {/* Card 1: Orange sunset organic shape + Tutorial button */}
-            <div className="rounded-[28px] bg-[#17191E] border border-[#262B35] p-8 sm:p-10 flex flex-col justify-between overflow-hidden relative group hover:border-[#FF6B35]/50 transition-all min-h-[380px]">
-              <div className="relative z-10">
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mb-3">
-                  Dive into best practices.
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+            {/* Card 1: Track Fork / Progressive Delivery */}
+            <div className="rounded-2xl bg-[#111317] border border-[#262B35] p-8 flex flex-col justify-between overflow-hidden relative group hover:border-[#F59E0B]/45 transition-colors min-h-[340px]">
+              <div className="relative z-10 max-w-md">
+                <span className="text-[10px] font-mono uppercase tracking-widest text-[#F59E0B] block mb-2">
+                  Progressive Routing
+                </span>
+                <h3 className="text-2xl font-bold text-white tracking-tight mb-2.5">
+                  Monotonic percentage rollouts & segments.
                 </h3>
-                <p className="text-sm sm:text-base text-[#A3A9B5] max-w-sm leading-relaxed">
-                  See end-to-end examples of progressive delivery, ring deployments, and resilient multi-environment feature branching.
+                <p className="text-sm text-[#9DA5B4] leading-relaxed">
+                  Reuse targeting segments across flags, combine 12 typed operators, and expand cohorts from 5% to 50% without reassigning existing users.
                 </p>
               </div>
 
-              {/* Organic sunset/cloud illustration in card base */}
-              <div className="absolute bottom-0 left-0 right-0 h-44 pointer-events-none opacity-90 group-hover:opacity-100 transition-opacity">
-                <svg viewBox="0 0 500 180" preserveAspectRatio="none" fill="none" className="w-full h-full">
-                  <defs>
-                    <linearGradient id="sunsetGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#FF6B35" />
-                      <stop offset="50%" stopColor="#FF8A00" />
-                      <stop offset="100%" stopColor="#FFB800" />
-                    </linearGradient>
-                  </defs>
-                  <path
-                    d="M-20 180 C 60 110, 140 70, 220 100 C 300 130, 360 80, 420 110 C 470 135, 500 160, 520 180 Z"
-                    fill="url(#sunsetGrad)"
-                  />
-                  <circle cx="160" cy="90" r="45" fill="#FF8A00" opacity="0.6" />
+              {/* Custom Switchyard Diverging Track SVG */}
+              <div className="absolute bottom-0 right-0 w-full h-40 pointer-events-none opacity-85 group-hover:opacity-100 transition-opacity">
+                <svg viewBox="0 0 600 160" fill="none" className="w-full h-full">
+                  <path d="M0 120 H 190 C 260 120, 290 60, 380 60 H 600" stroke="#F59E0B" strokeWidth="3" />
+                  <path d="M190 120 H 600" stroke="#2B313D" strokeWidth="3" strokeDasharray="6 6" />
+                  <circle cx="190" cy="120" r="6" fill="#F59E0B" />
+                  <circle cx="380" cy="60" r="5" fill="#22C55E" />
+                  <circle cx="520" cy="60" r="4" fill="#F59E0B" opacity="0.7" />
                 </svg>
               </div>
 
-              {/* Integrated Action Button */}
-              <div className="relative z-10 pt-16">
+              <div className="relative z-10 pt-14">
                 <Link to="/signup">
-                  <button className="bg-[#17191E] hover:bg-black text-white text-xs font-bold px-5 py-3 rounded-full border border-white/20 hover:border-white/40 transition-all flex items-center gap-2 shadow-lg backdrop-blur-md">
-                    <span>Explore best practices</span>
-                    <ArrowRight size={13} />
+                  <button
+                    type="button"
+                    className="bg-[#171A20] hover:bg-[#1F242C] text-white text-xs font-semibold px-4 py-2.5 rounded-md border border-[#363D4B] transition-colors inline-flex items-center gap-2"
+                  >
+                    <span>Explore Rollout Rules</span>
+                    <ArrowRight size={13} className="text-[#F59E0B]" />
                   </button>
                 </Link>
               </div>
             </div>
 
-            {/* Card 2: Electric Lime geometric wedge + SDK Integration button */}
-            <div className="rounded-[28px] bg-[#17191E] border border-[#262B35] p-8 sm:p-10 flex flex-col justify-between overflow-hidden relative group hover:border-[#C5FF45]/50 transition-all min-h-[380px]">
-              <div className="relative z-10">
-                <h3 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mb-3">
-                  Go agent-native.
+            {/* Card 2: Guardrail Safety / Scheduled Releases */}
+            <div className="rounded-2xl bg-[#111317] border border-[#262B35] p-8 flex flex-col justify-between overflow-hidden relative group hover:border-[#EA580C]/50 transition-colors min-h-[340px]">
+              <div className="relative z-10 max-w-md">
+                <span className="text-[10px] font-mono uppercase tracking-widest text-[#EA580C] block mb-2">
+                  Interlock & Safety
+                </span>
+                <h3 className="text-2xl font-bold text-white tracking-tight mb-2.5">
+                  Approvals, schedules, and DDSketch guardrails.
                 </h3>
-                <p className="text-sm sm:text-base text-[#A3A9B5] max-w-sm leading-relaxed">
-                  Deploy remote config and dynamic guardrails for autonomous agents with instant parameter updates and rate-limit switches.
+                <p className="text-sm text-[#9DA5B4] leading-relaxed">
+                  Gate production edits behind peer review, schedule timezone-aware releases, and auto-pause rollouts on verified latency or error telemetry.
                 </p>
               </div>
 
-              {/* Lime geometric diagonal artwork */}
-              <div className="absolute bottom-0 right-0 w-80 h-44 pointer-events-none opacity-90 group-hover:opacity-100 transition-opacity">
-                <svg viewBox="0 0 350 180" fill="none" className="w-full h-full">
-                  <path d="M0 180 L 350 40 L 350 180 Z" fill="#C5FF45" />
-                  <line x1="120" y1="180" x2="350" y2="90" stroke="#000000" strokeWidth="1.5" strokeDasharray="4 4" opacity="0.3" />
-                  <line x1="200" y1="180" x2="350" y2="130" stroke="#000000" strokeWidth="1.5" strokeDasharray="4 4" opacity="0.3" />
+              {/* Custom Guardrail Signal Steps SVG */}
+              <div className="absolute bottom-0 right-0 w-72 h-40 pointer-events-none opacity-85 group-hover:opacity-100 transition-opacity">
+                <svg viewBox="0 0 320 160" fill="none" className="w-full h-full">
+                  <path d="M20 140 L110 140 L145 90 L220 90 L260 45 L320 45" stroke="#EA580C" strokeWidth="3" />
+                  <rect x="25" y="112" width="18" height="28" rx="2" fill="#262B35" />
+                  <rect x="52" y="102" width="18" height="38" rx="2" fill="#262B35" />
+                  <rect x="79" y="90" width="18" height="50" rx="2" fill="#F59E0B" opacity="0.55" />
+                  <circle cx="260" cy="45" r="6" fill="#EF4444" />
                 </svg>
               </div>
 
-              {/* Integrated Action Button */}
-              <div className="relative z-10 pt-16">
+              <div className="relative z-10 pt-14">
                 <Link to="/signup">
-                  <button className="bg-[#C5FF45] hover:bg-[#b8f536] text-black text-xs font-extrabold px-5 py-3 rounded-full transition-all flex items-center gap-2 shadow-lg">
-                    <span>View agent controls</span>
+                  <button
+                    type="button"
+                    className="bg-[#F59E0B] hover:bg-[#FBBF24] text-[#0B0C0E] text-xs font-bold px-4 py-2.5 rounded-md transition-colors inline-flex items-center gap-2"
+                  >
+                    <span>Configure Safety Rules</span>
                     <ArrowRight size={13} strokeWidth={2.5} />
                   </button>
                 </Link>
@@ -502,55 +531,42 @@ export const LandingPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Card 3: Full-Width "Copy, paste, go." Banner with Pink Gradient Lozenge */}
-          <div className="rounded-[28px] bg-[#17191E] border border-[#262B35] p-8 sm:p-10 relative overflow-hidden group hover:border-[#FF3B81]/40 transition-all">
-            {/* Header info */}
-            <div className="relative z-10 mb-6">
-              <h3 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mb-2">
-                Copy, paste, go.
-              </h3>
-              <p className="text-sm sm:text-base text-[#A3A9B5] max-w-xl">
-                Drop this onboarding prompt into your favorite coding assistant or terminal to configure Switchyard in seconds.
-              </p>
-            </div>
-
-            {/* Vibrant pink organic wave lozenge graphic */}
-            <div className="absolute bottom-0 left-0 right-0 h-32 pointer-events-none opacity-70">
-              <svg viewBox="0 0 1000 120" preserveAspectRatio="none" fill="none" className="w-full h-full">
-                <defs>
-                  <linearGradient id="pinkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                    <stop offset="0%" stopColor="#FF3B81" />
-                    <stop offset="100%" stopColor="#FA5252" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M0 120 C 200 40, 500 10, 800 60 C 920 80, 980 100, 1000 120 Z"
-                  fill="url(#pinkGrad)"
-                />
-              </svg>
-            </div>
-
-            {/* Prompt Command Box */}
-            <div className="relative z-10 bg-[#0E1013]/90 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-3 flex-1 min-w-0 overflow-x-auto text-xs font-mono text-[#ECEEF2]">
-                <Terminal size={16} className="text-[#FF3B81] shrink-0" />
-                <span className="text-[#C5FF45] font-bold">Onboard me to Switchyard:</span>
-                <span className="text-[#A3A9B5] truncate">
-                  npx @switchyard/cli init --project="ecommerce-app" --env="production"
+          {/* Wide SDK Bootstrap Bar */}
+          <div className="rounded-2xl bg-[#111317] border border-[#262B35] p-7 sm:p-8 relative overflow-hidden">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+              <div className="max-w-xl">
+                <span className="text-[10px] font-mono uppercase tracking-widest text-[#22C55E] block mb-1.5">
+                  Zero-Dependency Local Evaluation
                 </span>
+                <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight mb-1.5">
+                  Evaluate snapshots locally with automatic failover.
+                </h3>
+                <p className="text-xs sm:text-sm text-[#9DA5B4]">
+                  Wait cleanly for initial snapshot readiness, retain the last valid snapshot through network blips, and poll efficiently with ETags.
+                </p>
               </div>
-              <button
-                onClick={() =>
-                  copyToClipboard(
-                    'Onboard me to Switchyard: npx @switchyard/cli init --project="ecommerce-app" --env="production"',
-                    'prompt'
-                  )
-                }
-                className="shrink-0 bg-white hover:bg-[#F4F2EC] text-black font-extrabold text-xs px-5 py-2.5 rounded-full transition-all flex items-center gap-2 shadow-sm"
-              >
-                {copiedPrompt ? <Check size={14} className="text-green-600" /> : <Copy size={14} />}
-                <span>{copiedPrompt ? 'Copied' : 'Copy to clipboard'}</span>
-              </button>
+
+              <div className="flex-1 max-w-xl bg-[#0B0C0E] rounded-lg p-3.5 border border-[#262B35] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0 overflow-x-auto text-xs font-mono text-[#F2F4F7]">
+                  <Terminal size={15} className="text-[#F59E0B] shrink-0" />
+                  <span className="truncate">
+                    const client = new SwitchyardClient(&#123; apiKey, baseUrl &#125;);
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyToClipboard(
+                      "const client = new SwitchyardClient({ apiKey: process.env.SWITCHYARD_SERVER_KEY!, baseUrl: 'http://localhost:4000' }); await client.waitForReady();",
+                      'prompt'
+                    )
+                  }
+                  className="shrink-0 bg-[#171A20] hover:bg-[#1F242C] text-[#F2F4F7] border border-[#363D4B] font-mono text-xs px-3.5 py-2 rounded-md transition-colors inline-flex items-center justify-center gap-1.5"
+                >
+                  {copiedPrompt ? <Check size={13} className="text-[#22C55E]" /> : <Copy size={13} />}
+                  <span>{copiedPrompt ? 'Copied' : 'Copy snippet'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -558,32 +574,31 @@ export const LandingPage: React.FC = () => {
 
       {/* =========================================================================
           SECTION 4: INTERACTIVE NUMBERED FEATURE SHOWCASE (01 - 05)
-          (Exact Recreation of LaunchDarkly Screenshot 3 & 4 Pattern)
           ========================================================================= */}
-      <section id="showcase" className="py-20 lg:py-24 bg-[#F4F2EC] text-[#14171C] border-b border-[#D8D5CC]">
+      <section id="showcase" className="py-20 lg:py-24 bg-[#F4F3EF] text-[#161614] border-b border-[#DCD7CC]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
             {/* Left Column: Editorial Headline + 01-05 Selectors */}
             <div className="lg:col-span-5 lg:sticky lg:top-24">
-              <span className="text-xs uppercase font-mono tracking-widest text-[#555A65] block mb-3 font-bold">
+              <span className="text-[11px] uppercase font-mono tracking-[0.14em] text-[#C2410C] block mb-3 font-semibold">
                 Platform Capabilities
               </span>
-              <h2 className="text-4xl sm:text-5xl font-black text-[#14171C] tracking-tight leading-[1.08] mb-8">
+              <h2 className="text-4xl sm:text-5xl font-bold text-[#161614] tracking-tight leading-[1.06] mb-8">
                 Control every change
                 <br />
                 in production.
               </h2>
 
-              {/* Numbered Circular Selectors 01 to 05 */}
-              <div className="flex items-center gap-3 mb-8">
+              <div className="flex items-center gap-2.5 mb-7">
                 {([1, 2, 3, 4, 5] as const).map((num) => (
                   <button
                     key={num}
+                    type="button"
                     onClick={() => setActiveNumber(num)}
-                    className={`w-11 h-11 rounded-full text-xs font-mono font-bold transition-all flex items-center justify-center ${
+                    className={`w-11 h-11 rounded-lg text-xs font-mono font-bold transition-all flex items-center justify-center border ${
                       activeNumber === num
-                        ? 'bg-[#14171C] text-[#C5FF45] ring-4 ring-[#14171C]/10 scale-105 shadow-md'
-                        : 'bg-white text-[#555A65] border border-[#CBD0DA] hover:border-[#14171C] hover:text-[#14171C]'
+                        ? 'bg-[#161614] text-[#F59E0B] border-[#161614] ring-4 ring-[#C2410C]/15 shadow-sm'
+                        : 'bg-[#FBFBFA] text-[#504E46] border-[#C4BMB0] border-[#DCD7CC] hover:border-[#161614] hover:text-[#161614]'
                     }`}
                   >
                     0{num}
@@ -591,83 +606,81 @@ export const LandingPage: React.FC = () => {
                 ))}
               </div>
 
-              {/* Active Item Title & Description */}
-              <div className="bg-white rounded-2xl p-6 border border-[#E2E5EB] shadow-sm mb-6">
-                <span className="inline-block px-3 py-1 rounded-full text-[10px] font-mono font-extrabold uppercase mb-3 bg-[#14171C] text-[#C5FF45]">
-                  Capability 0{activeNumber}
+              <div className="bg-[#FBFBFA] rounded-xl p-6 border border-[#DCD7CC] shadow-xs">
+                <span className="inline-block px-2.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase mb-3 bg-[#161614] text-[#F59E0B]">
+                  Module 0{activeNumber}
                 </span>
-                <h3 className="text-2xl font-black text-[#14171C] mb-3">
+                <h3 className="text-2xl font-bold text-[#161614] mb-2.5 tracking-tight">
                   {activeNumber === 1 && '01 — Feature Flags'}
                   {activeNumber === 2 && '02 — Progressive Rollouts'}
                   {activeNumber === 3 && '03 — Environment Isolation'}
                   {activeNumber === 4 && '04 — Local SDK Evaluation'}
                   {activeNumber === 5 && '05 — Safe Configuration Changes'}
                 </h3>
-                <p className="text-sm text-[#4A5160] leading-relaxed mb-4">
+                <p className="text-sm text-[#504E46] leading-relaxed mb-4">
                   {activeNumber === 1 &&
-                    'Decouple deployment from release. Toggle Boolean switches or dynamic JSON configurations instantly without pushing code.'}
+                    'Decouple deployment from release. Toggle Boolean switches or typed JSON payloads instantaneously without pushing code.'}
                   {activeNumber === 2 &&
-                    'Target 10,000 discrete SHA-256 hash buckets. Progressively ramp releases from 5% canary to 100% GA with zero user flickering.'}
+                    'Partition traffic across 10,000 discrete SHA-256 buckets. Ramp releases from 5% canary to 100% GA without cohort flicker.'}
                   {activeNumber === 3 &&
-                    'Strict isolation across Development, Staging, and Production. Environment-scoped keys guarantee safe staging tests.'}
+                    'Isolate Development, Staging, and Production rules behind scoped server and client SDK keys plus optional approval policies.'}
                   {activeNumber === 4 &&
-                    'SDKs cache flag and segment snapshots in memory and poll with HTTP 304 ETags, evaluating rules synchronously in microseconds without network hops.'}
+                    'SDKs maintain an atomic in-memory snapshot updated via ETag 304 polling and fall back cleanly if upstream connectivity drops.'}
                   {activeNumber === 5 &&
-                    'Optimistic concurrency locking prevents overwrite collisions, backed by emergency one-click kill switches and full audit logs.'}
+                    'Optimistic concurrency locking (HTTP 409), peer approval diffs, scheduled rollouts, and DDSketch latency guardrails.'}
                 </p>
-                <Link to="/signup" className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#14171C] hover:underline">
-                  <span>Learn more about 0{activeNumber}</span>
+                <Link to="/signup" className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C2410C] hover:underline">
+                  <span>Inspect workflow for 0{activeNumber}</span>
                   <ArrowRight size={13} />
                 </Link>
               </div>
             </div>
 
-            {/* Right Column: Dynamic Visual Demonstration Cards for Active Number */}
+            {/* Right Column: Dynamic Visual Demonstrations */}
             <div className="lg:col-span-7">
-              {/* Dynamic Demonstrator Container */}
-              <div className="bg-[#171A21] text-white rounded-3xl p-6 sm:p-8 border border-[#2B303B] shadow-xl">
-                {/* 01: Feature Flags Demo */}
+              <div className="bg-[#111317] text-[#F2F4F7] rounded-2xl p-6 sm:p-8 border border-[#262B35] shadow-xl">
                 {activeNumber === 1 && (
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between pb-4 border-b border-[#2A2E39]">
+                  <div className="space-y-5">
+                    <div className="flex items-center justify-between pb-4 border-b border-[#262B35]">
                       <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 rounded-lg bg-[#C5FF45] text-black flex items-center justify-center font-bold">
-                          <Sliders size={16} />
+                        <div className="w-8 h-8 rounded-md bg-[#F59E0B] text-[#0B0C0E] flex items-center justify-center font-bold">
+                          <Sliders size={15} />
                         </div>
                         <div>
-                          <span className="text-xs font-mono text-[#A3A9B5]">FLAG EVALUATION</span>
-                          <h4 className="text-lg font-bold text-white font-mono">checkout-ai-recommendations</h4>
+                          <span className="text-[10px] font-mono uppercase tracking-wider text-[#9DA5B4]">Flag Evaluation</span>
+                          <h4 className="text-base font-bold text-white font-mono">checkout-express-shipping</h4>
                         </div>
                       </div>
                       <button
+                        type="button"
                         onClick={() => setShowcaseToggle(!showcaseToggle)}
-                        className={`px-4 py-1.5 rounded-full text-xs font-mono font-bold transition-all ${
-                          showcaseToggle ? 'bg-[#3DD68C] text-black' : 'bg-[#F2555A] text-white'
+                        className={`px-3.5 py-1.5 rounded-md text-xs font-mono font-bold transition-colors ${
+                          showcaseToggle ? 'bg-[#22C55E] text-[#0B0C0E]' : 'bg-[#EF4444] text-white'
                         }`}
                       >
-                        {showcaseToggle ? 'STATUS: ON' : 'STATUS: OFF'}
+                        {showcaseToggle ? 'ENABLED' : 'DISABLED'}
                       </button>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <div className="bg-[#12141A] p-4 rounded-xl border border-[#262B35]">
-                        <span className="text-xs font-mono text-[#A3A9B5] block mb-2">Remote Value Payload</span>
-                        <pre className="text-xs font-mono text-[#C5FF45]">
+                      <div className="bg-[#0B0C0E] p-4 rounded-lg border border-[#262B35]">
+                        <span className="text-[11px] font-mono text-[#9DA5B4] block mb-2">Served Variant Payload</span>
+                        <pre className="text-xs font-mono text-[#F59E0B] overflow-x-auto">
                           {showcaseToggle
                             ? JSON.stringify(
                                 {
-                                  enabled: true,
-                                  model: 'gemini-1.5-flash',
-                                  maxTokens: 512,
-                                  temperature: 0.2,
+                                  freeThreshold: 50,
+                                  carriers: ['express', 'priority'],
+                                  etaDays: 2,
                                 },
                                 null,
                                 2
                               )
                             : JSON.stringify(
                                 {
-                                  enabled: false,
-                                  fallbackMode: 'static-curated-list',
+                                  freeThreshold: 120,
+                                  carriers: ['standard'],
+                                  etaDays: 5,
                                 },
                                 null,
                                 2
@@ -675,175 +688,171 @@ export const LandingPage: React.FC = () => {
                         </pre>
                       </div>
 
-                      <div className="bg-[#12141A] p-4 rounded-xl border border-[#262B35] flex flex-col justify-between">
+                      <div className="bg-[#0B0C0E] p-4 rounded-lg border border-[#262B35] flex flex-col justify-between">
                         <div>
-                          <span className="text-xs font-mono text-[#A3A9B5] block mb-1">Targeting Rules</span>
-                          <span className="text-xs font-bold text-white">Rule 1: Enterprise Tier</span>
-                          <p className="text-[11px] text-[#A3A9B5] mt-1">user.plan IN ['enterprise', 'scale']</p>
+                          <span className="text-[11px] font-mono text-[#9DA5B4] block mb-1">Matched Rule</span>
+                          <span className="text-xs font-semibold text-white">Rule #1 • Segment + Tier</span>
+                          <p className="text-[11px] font-mono text-[#9DA5B4] mt-1.5">
+                            segmentMatch(&quot;beta-testers&quot;) AND plan == &quot;pro&quot;
+                          </p>
                         </div>
-                        <div className="pt-4 border-t border-[#262B35] flex items-center justify-between text-xs font-mono">
-                          <span className="text-[#3DD68C]">Rule matched</span>
-                          <span className="text-white">Cohort #829</span>
+                        <div className="pt-3 border-t border-[#262B35] flex items-center justify-between text-xs font-mono">
+                          <span className="text-[#22C55E]">RULE_MATCH</span>
+                          <span className="text-[#9DA5B4]">Bucket #829</span>
                         </div>
                       </div>
                     </div>
                   </div>
                 )}
 
-                {/* 02: Progressive Rollouts Demo */}
                 {activeNumber === 2 && (
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between pb-4 border-b border-[#2A2E39]">
+                  <div className="space-y-5">
+                    <div className="flex items-center justify-between pb-4 border-b border-[#262B35]">
                       <div>
-                        <span className="text-xs font-mono text-[#A3A9B5]">PROGRESSIVE RELEASE CANARY</span>
-                        <h4 className="text-lg font-bold text-white font-mono">deterministic-hash-ring</h4>
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#9DA5B4]">Hash Ring Canary</span>
+                        <h4 className="text-base font-bold text-white font-mono">deterministic-rollout-split</h4>
                       </div>
-                      <span className="text-sm font-mono font-bold text-[#C5FF45]">{showcaseRollout}% Traffic</span>
+                      <span className="text-sm font-mono font-bold text-[#F59E0B]">{showcaseRollout}% Active</span>
                     </div>
 
-                    <div className="bg-[#12141A] p-5 rounded-xl border border-[#262B35] space-y-4">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-[#ECEEF2]">Adjust Rollout Dial</span>
-                        <span className="text-[#C5FF45] font-mono font-bold">{showcaseRollout * 100} / 10,000 Buckets</span>
+                    <div className="bg-[#0B0C0E] p-5 rounded-lg border border-[#262B35] space-y-4">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-[#F2F4F7]">Traffic Allocation</span>
+                        <span className="text-[#F59E0B] font-bold">{showcaseRollout * 100} / 10,000 bp</span>
                       </div>
                       <input
                         type="range"
+                        aria-label="Showcase rollout allocation"
                         min="0"
                         max="100"
                         step="5"
                         value={showcaseRollout}
                         onChange={(e) => setShowcaseRollout(Number(e.target.value))}
-                        className="w-full accent-[#C5FF45] cursor-pointer"
+                        className="w-full accent-[#F59E0B] cursor-pointer"
                       />
 
-                      {/* Visual 10,000 Bucket Bar */}
-                      <div className="w-full bg-[#1C2029] h-6 rounded-lg overflow-hidden flex border border-[#2B303B]">
+                      <div className="w-full bg-[#171A20] h-6 rounded overflow-hidden flex border border-[#2B313D]">
                         <div
                           style={{ width: `${showcaseRollout}%` }}
-                          className="bg-gradient-to-r from-[#C5FF45] to-[#3DD68C] h-full transition-all duration-300 flex items-center justify-end pr-2 text-[10px] font-mono font-black text-black"
+                          className="bg-[#F59E0B] h-full transition-all duration-200 flex items-center justify-end pr-2 text-[10px] font-mono font-bold text-[#0B0C0E]"
                         >
                           {showcaseRollout > 15 ? `${showcaseRollout}%` : ''}
                         </div>
-                        <div className="flex-1 bg-transparent flex items-center pl-2 text-[10px] font-mono text-[#A3A9B5]">
-                          {100 - showcaseRollout}% Control
+                        <div className="flex-1 flex items-center pl-2 text-[10px] font-mono text-[#9DA5B4]">
+                          {100 - showcaseRollout}% Baseline
                         </div>
                       </div>
                     </div>
 
                     <div className="grid grid-cols-3 gap-3 text-center">
-                      <div className="bg-[#12141A] p-3 rounded-lg border border-[#262B35]">
-                        <span className="text-[10px] text-[#A3A9B5] block">Cohort Sticky</span>
+                      <div className="bg-[#0B0C0E] p-3 rounded-lg border border-[#262B35]">
+                        <span className="text-[10px] font-mono text-[#6C7486] block">Monotonic</span>
                         <span className="text-sm font-bold text-white font-mono">100%</span>
                       </div>
-                      <div className="bg-[#12141A] p-3 rounded-lg border border-[#262B35]">
-                        <span className="text-[10px] text-[#A3A9B5] block">Flicker Rate</span>
-                        <span className="text-sm font-bold text-[#3DD68C] font-mono">0.00%</span>
+                      <div className="bg-[#0B0C0E] p-3 rounded-lg border border-[#262B35]">
+                        <span className="text-[10px] font-mono text-[#6C7486] block">Churn</span>
+                        <span className="text-sm font-bold text-[#22C55E] font-mono">0 Users</span>
                       </div>
-                      <div className="bg-[#12141A] p-3 rounded-lg border border-[#262B35]">
-                        <span className="text-[10px] text-[#A3A9B5] block">Hash Algorithm</span>
-                        <span className="text-sm font-bold text-[#C5FF45] font-mono">SHA-256</span>
+                      <div className="bg-[#0B0C0E] p-3 rounded-lg border border-[#262B35]">
+                        <span className="text-[10px] font-mono text-[#6C7486] block">Hash Primitive</span>
+                        <span className="text-sm font-bold text-[#F59E0B] font-mono">SHA-256</span>
                       </div>
                     </div>
                   </div>
                 )}
 
-                {/* 03: Environment Isolation Demo */}
                 {activeNumber === 3 && (
-                  <div className="space-y-6">
-                    <div className="pb-4 border-b border-[#2A2E39]">
-                      <span className="text-xs font-mono text-[#A3A9B5]">ENVIRONMENT PIPELINE</span>
-                      <h4 className="text-lg font-bold text-white font-mono">Cryptographic Boundary Separation</h4>
+                  <div className="space-y-5">
+                    <div className="pb-4 border-b border-[#262B35]">
+                      <span className="text-[10px] font-mono uppercase tracking-wider text-[#9DA5B4]">Environment Scopes</span>
+                      <h4 className="text-base font-bold text-white font-mono">Scoped Key & Governance Isolation</h4>
                     </div>
 
                     <div className="space-y-3">
                       {[
-                        { env: 'Development', key: 'sw_dev_98a72...', status: 'Active', color: 'text-[#38BDF8]' },
-                        { env: 'Staging', key: 'sw_stg_41b9c...', status: 'Active', color: 'text-[#F5A524]' },
-                        { env: 'Production', key: 'sw_prd_7f22e...', status: 'Protected', color: 'text-[#C5FF45]' },
-                      ].map((item, idx) => (
+                        { env: 'Development', key: 'sy_srv_dev_98a72...', status: 'Direct Updates', color: 'text-[#94A3B8]' },
+                        { env: 'Staging', key: 'sy_srv_stg_41b9c...', status: 'Direct Updates', color: 'text-[#F59E0B]' },
+                        { env: 'Production', key: 'sy_srv_prd_7f22e...', status: 'Approval + Guardrails', color: 'text-[#22C55E]' },
+                      ].map((item) => (
                         <div
-                          key={idx}
-                          className="bg-[#12141A] p-4 rounded-xl border border-[#262B35] flex items-center justify-between"
+                          key={item.env}
+                          className="bg-[#0B0C0E] p-4 rounded-lg border border-[#262B35] flex items-center justify-between"
                         >
                           <div className="flex items-center gap-3">
-                            <Lock size={15} className={item.color} />
+                            <Lock size={14} className={item.color} />
                             <div>
-                              <span className="text-xs font-bold text-white">{item.env}</span>
-                              <span className="text-[11px] font-mono text-[#A3A9B5] block">{item.key}</span>
+                              <span className="text-xs font-semibold text-white">{item.env}</span>
+                              <span className="text-[11px] font-mono text-[#6C7486] block">{item.key}</span>
                             </div>
                           </div>
-                          <span className={`text-xs font-mono font-bold ${item.color}`}>{item.status}</span>
+                          <span className={`text-xs font-mono font-semibold ${item.color}`}>{item.status}</span>
                         </div>
                       ))}
                     </div>
                   </div>
                 )}
 
-                {/* 04: Local SDK Evaluation Demo */}
                 {activeNumber === 4 && (
-                  <div className="space-y-6">
-                    <div className="pb-4 border-b border-[#2A2E39] flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-5">
+                    <div className="pb-4 border-b border-[#262B35] flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <span className="text-xs font-mono text-[#A3A9B5]">IN-MEMORY SDK ENGINE</span>
-                        <h4 className="text-lg font-bold text-white font-mono">Zero-Network Synchronous Loop</h4>
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#9DA5B4]">Node.js SDK</span>
+                        <h4 className="text-base font-bold text-white font-mono">In-Process Snapshot Evaluation</h4>
                       </div>
-                      <span className="px-3 py-1 rounded-full bg-[#3DD68C]/20 text-[#3DD68C] text-xs font-mono font-bold">
+                      <span className="px-2.5 py-1 rounded bg-[#22C55E]/15 text-[#22C55E] border border-[#22C55E]/30 text-xs font-mono font-semibold">
                         ETag 304 Match
                       </span>
                     </div>
 
-                    <div className="bg-[#12141A] p-5 rounded-xl border border-[#262B35]">
-                      <div className="flex items-center justify-between mb-4 text-xs font-mono text-[#A3A9B5]">
-                        <span>Client Application Process</span>
-                        <span>Switchyard Control Plane</span>
+                    <div className="bg-[#0B0C0E] p-5 rounded-lg border border-[#262B35]">
+                      <div className="flex items-center justify-between mb-3 text-[11px] font-mono text-[#6C7486]">
+                        <span>Application Worker</span>
+                        <span>Control Plane API</span>
                       </div>
-                      {/* Flow Diagram */}
-                      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 bg-[#1C2029] rounded-lg border border-[#2B303B] text-xs font-mono">
+                      <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 bg-[#171A20] rounded-md border border-[#2B313D] text-xs font-mono">
                         <div className="text-center">
-                          <span className="text-[#C5FF45] font-bold block">client.isEnabled()</span>
-                          <span className="text-[10px] text-[#A3A9B5]">~0.4–7 μs in memory</span>
+                          <span className="text-[#F59E0B] font-bold block">client.isEnabled()</span>
+                          <span className="text-[10px] text-[#9DA5B4]">Synchronous lookup</span>
                         </div>
-                        <ArrowRight size={16} className="text-[#3DD68C] rotate-90 sm:rotate-0 shrink-0" />
+                        <ArrowRight size={15} className="text-[#22C55E] rotate-90 sm:rotate-0 shrink-0" />
                         <div className="text-center">
-                          <span className="text-white font-bold block">Memory Cache</span>
-                          <span className="text-[10px] text-[#3DD68C]">Zero Network Hop</span>
+                          <span className="text-white font-bold block">Memory Snapshot</span>
+                          <span className="text-[10px] text-[#22C55E]">Zero per-call I/O</span>
                         </div>
-                        <ArrowRight size={16} className="text-[#A3A9B5] rotate-90 sm:rotate-0 shrink-0" />
+                        <ArrowRight size={15} className="text-[#9DA5B4] rotate-90 sm:rotate-0 shrink-0" />
                         <div className="text-center">
-                          <span className="text-[#A3A9B5] block">Polling (5–30s)</span>
-                          <span className="text-[10px] text-[#A3A9B5]">HTTP 304 Not Modified</span>
+                          <span className="text-[#D1D6DF] block">Poller (&gt;= 5s)</span>
+                          <span className="text-[10px] text-[#6C7486]">Jittered backoff</span>
                         </div>
                       </div>
                     </div>
                   </div>
                 )}
 
-                {/* 05: Safe Configuration Changes Demo */}
                 {activeNumber === 5 && (
-                  <div className="space-y-6">
-                    <div className="pb-4 border-b border-[#2A2E39] flex items-center justify-between">
+                  <div className="space-y-5">
+                    <div className="pb-4 border-b border-[#262B35] flex items-center justify-between">
                       <div>
-                        <span className="text-xs font-mono text-[#A3A9B5]">OPTIMISTIC CONCURRENCY</span>
-                        <h4 className="text-lg font-bold text-white font-mono">Version Conflict & Kill Switch</h4>
+                        <span className="text-[10px] font-mono uppercase tracking-wider text-[#9DA5B4]">Optimistic Concurrency</span>
+                        <h4 className="text-base font-bold text-white font-mono">Atomic Version Checks & Approvals</h4>
                       </div>
-                      <span className="px-3 py-1 rounded-full bg-[#C5FF45] text-black text-xs font-mono font-extrabold">
+                      <span className="px-2.5 py-1 rounded bg-[#F59E0B] text-[#0B0C0E] text-xs font-mono font-bold">
                         Revision v14
                       </span>
                     </div>
 
-                    <div className="bg-[#12141A] p-5 rounded-xl border border-[#262B35] space-y-3 font-mono text-xs">
-                      <div className="flex items-center justify-between text-[#A3A9B5] pb-2 border-b border-[#262B35]">
-                        <span>Rollout mutated by: alex@switchyard.dev</span>
-                        <span>2 minutes ago</span>
+                    <div className="bg-[#0B0C0E] p-4 rounded-lg border border-[#262B35] space-y-2.5 font-mono text-xs">
+                      <div className="flex items-center justify-between text-[#9DA5B4] pb-2 border-b border-[#262B35]">
+                        <span>Reviewed by peer • expectedVersion: 13</span>
+                        <span className="text-[#22C55E]">Committed</span>
                       </div>
-                      <div className="space-y-1">
-                        <span className="text-[#F2555A]">- "rolloutPercentage": 10</span>
-                        <br />
-                        <span className="text-[#3DD68C]">+ "rolloutPercentage": 25</span>
+                      <div className="space-y-1 py-1">
+                        <div className="text-[#EF4444]">- &quot;weight&quot;: 1000  (10%)</div>
+                        <div className="text-[#22C55E]">+ &quot;weight&quot;: 2500  (25%)</div>
                       </div>
-                      <div className="pt-3 border-t border-[#262B35] flex items-center justify-between text-[11px] text-[#A3A9B5]">
-                        <span>Optimistic Lock: Version Match OK</span>
-                        <span className="text-[#3DD68C]">Clean Commit</span>
+                      <div className="pt-2 border-t border-[#262B35] flex items-center justify-between text-[11px] text-[#6C7486]">
+                        <span>Stale writes return HTTP 409 Conflict</span>
+                        <span className="text-[#F59E0B]">Audit Trail Logged</span>
                       </div>
                     </div>
                   </div>
@@ -855,68 +864,60 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* =========================================================================
-          SECTION 5: PRODUCT PROOF (Adapted from Savage X Fenty Screenshot 1 Layout)
+          SECTION 5: PRODUCT GUARANTEES (VERTICAL SELECTOR RAIL)
           ========================================================================= */}
-      <section id="proof" className="py-20 lg:py-24 bg-[#121316] border-b border-[#23272E]">
+      <section id="proof" className="py-20 lg:py-24 bg-[#0B0C0E] border-b border-[#232730]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            {/* Left Column: Vertical Pill Selector Buttons (Screenshot 1 Savage X Fenty style) */}
-            <div className="lg:col-span-4 flex flex-col gap-3">
+            <div className="lg:col-span-4 flex flex-col gap-2.5">
               {proofItems.map((item, idx) => (
                 <button
                   key={item.id}
+                  type="button"
                   onClick={() => setActiveProofTab(idx)}
-                  className={`text-left px-6 py-4 rounded-2xl font-extrabold text-xs tracking-wider uppercase transition-all flex items-center justify-between ${
+                  className={`text-left px-5 py-3.5 rounded-lg font-mono text-xs tracking-wider uppercase transition-colors flex items-center justify-between border ${
                     activeProofTab === idx
-                      ? 'bg-[#C5FF45] text-black shadow-lg shadow-[#C5FF45]/15 scale-[1.02]'
-                      : 'bg-[#181A20] text-[#A3A9B5] hover:bg-[#20242D] hover:text-white border border-[#2B303B]'
+                      ? 'bg-[#F59E0B] text-[#0B0C0E] border-[#F59E0B] font-bold shadow-sm'
+                      : 'bg-[#111317] text-[#9DA5B4] hover:bg-[#171A20] hover:text-white border-[#262B35]'
                   }`}
                 >
                   <span>{item.label}</span>
-                  <ChevronRight size={15} strokeWidth={activeProofTab === idx ? 3 : 2} />
+                  <ChevronRight size={14} strokeWidth={activeProofTab === idx ? 3 : 2} />
                 </button>
               ))}
             </div>
 
-            {/* Right Container: Proof Demonstration Card */}
-            <div className="lg:col-span-8 bg-[#F4F2EC] text-[#14171C] rounded-[28px] p-8 sm:p-12 border border-[#E2E5EB] shadow-xl">
-              {/* Proof Header */}
-              <div className="pb-6 border-b border-[#D8D5CC] mb-8">
-                <span className="text-[11px] font-mono font-black text-[#555A65] tracking-widest block mb-2">
+            <div className="lg:col-span-8 bg-[#F4F3EF] text-[#161614] rounded-2xl p-8 sm:p-10 border border-[#DCD7CC] shadow-xl">
+              <div className="pb-5 border-b border-[#DCD7CC] mb-6">
+                <span className="text-[10px] font-mono font-bold text-[#C2410C] tracking-widest block mb-2">
                   {proofItems[activeProofTab].tag}
                 </span>
-                <h3 className="text-2xl sm:text-3xl font-black text-[#14171C] leading-tight">
+                <h3 className="text-2xl sm:text-3xl font-bold text-[#161614] leading-tight tracking-tight">
                   {proofItems[activeProofTab].title}
                 </h3>
               </div>
 
-              {/* Quote & Metric Stat Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
-                {/* Quote block (7 cols) */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
                 <div className="md:col-span-7">
-                  <div className="text-3xl text-[#555A65] mb-2 font-serif font-black">“</div>
-                  <p className="text-sm sm:text-base text-[#2E333D] leading-relaxed mb-6 font-medium">
+                  <p className="text-sm sm:text-base text-[#3E3C36] leading-relaxed mb-5">
                     {proofItems[activeProofTab].quote}
                   </p>
-                  <div>
-                    <span className="text-xs font-bold text-[#14171C] block">
-                      {proofItems[activeProofTab].author}
-                    </span>
-                    <span className="text-[11px] text-[#6E7482]">Core Platform Team</span>
+                  <div className="flex items-center gap-2 text-xs font-mono text-[#504E46]">
+                    <ShieldCheck size={14} className="text-[#C2410C]" />
+                    <span className="font-semibold text-[#161614]">{proofItems[activeProofTab].author}</span>
                   </div>
                 </div>
 
-                {/* Big Stat Box (5 cols) */}
-                <div className="md:col-span-5 bg-white p-6 rounded-2xl border border-[#CBD0DA] shadow-sm text-center">
-                  <span className="text-4xl sm:text-5xl font-black text-[#14171C] font-mono tracking-tight block mb-2">
+                <div className="md:col-span-5 bg-[#FBFBFA] p-5 rounded-xl border border-[#DCD7CC]">
+                  <span className="text-3xl sm:text-4xl font-bold text-[#161614] font-mono tracking-tight block mb-1.5">
                     {proofItems[activeProofTab].metricNumber}
                   </span>
-                  <span className="text-xs font-bold text-[#2E333D] block mb-4">
+                  <span className="text-xs font-medium text-[#504E46] block mb-4 leading-snug">
                     {proofItems[activeProofTab].metricLabel}
                   </span>
-                  <div className="pt-4 border-t border-[#E2E5EB] flex items-center justify-between text-xs font-mono">
-                    <span className="text-[#6E7482]">Target Spec</span>
-                    <span className="text-[#14171C] font-bold">{proofItems[activeProofTab].secondaryStat}</span>
+                  <div className="pt-3 border-t border-[#DCD7CC] flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-[#767268]">Guarantee</span>
+                    <span className="text-[#C2410C] font-bold">{proofItems[activeProofTab].secondaryStat}</span>
                   </div>
                 </div>
               </div>
@@ -926,66 +927,66 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* =========================================================================
-          SECTION 6: DEVELOPER WORKFLOW (4-Step Visual Flow)
+          SECTION 6: DEVELOPER WORKFLOW (4-STEP RELEASE PIPELINE)
           ========================================================================= */}
-      <section id="workflow" className="py-20 lg:py-24 bg-[#121316] border-b border-[#23272E]">
+      <section id="workflow" className="py-20 lg:py-24 bg-[#0B0C0E] border-b border-[#232730]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="text-center max-w-3xl mx-auto mb-14">
-            <span className="text-xs uppercase font-mono tracking-widest text-[#C5FF45] block mb-3 font-bold">
+          <div className="max-w-3xl mb-12">
+            <span className="text-[11px] uppercase font-mono tracking-[0.14em] text-[#F59E0B] block mb-2.5">
               Integration Lifecycle
             </span>
-            <h2 className="text-4xl sm:text-5xl font-extrabold text-white tracking-tight leading-tight mb-4">
-              From flag creation to local evaluation in four steps.
+            <h2 className="text-3xl sm:text-5xl font-bold text-white tracking-tight leading-tight mb-3">
+              Flag creation to local evaluation in four steps.
             </h2>
-            <p className="text-base text-[#A3A9B5]">
-              A complete runtime platform designed for deterministic rollouts and zero operational friction.
+            <p className="text-sm sm:text-base text-[#9DA5B4]">
+              Designed cleanly for engineering velocity without sacrificing operational safety.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
             {[
               {
                 step: '01',
                 title: 'Create Flag',
-                desc: 'Define boolean flags or remote JSON configurations with designated default values in the console.',
+                desc: 'Define boolean switches or typed JSON configs with explicit off-variants in PostgreSQL.',
                 icon: Sliders,
               },
               {
                 step: '02',
-                title: 'Target & Rollout',
-                desc: 'Configure progressive rollout percentages, reusable segments, and tenant-scoped rules.',
+                title: 'Target & Gate',
+                desc: 'Attach reusable segments, percentage splits, schedules, or production approval rules.',
                 icon: GitBranch,
               },
               {
                 step: '03',
-                title: 'Embed Node SDK',
-                desc: 'Initialize the local evaluation client using your environment-scoped server key.',
+                title: 'Embed SDK',
+                desc: 'Initialize @switchyard/sdk-node or @switchyard/sdk-react using environment keys.',
                 icon: Terminal,
               },
               {
                 step: '04',
-                title: 'Evaluate In-Memory',
-                desc: 'Synchronously evaluate flags in process memory with zero per-call network I/O.',
+                title: 'Evaluate Locally',
+                desc: 'Resolve rules in-memory with zero per-call latency while telemetry feeds guardrails.',
                 icon: Cpu,
               },
-            ].map((item, idx) => (
+            ].map((item) => (
               <div
-                key={idx}
-                className="bg-[#17191E] rounded-2xl p-6 border border-[#262B35] relative group hover:border-[#C5FF45]/50 transition-all flex flex-col justify-between"
+                key={item.step}
+                className="bg-[#111317] rounded-xl p-6 border border-[#262B35] hover:border-[#F59E0B]/40 transition-colors flex flex-col justify-between"
               >
                 <div>
-                  <div className="flex items-center justify-between mb-6">
-                    <span className="text-xs font-mono font-black text-[#C5FF45] px-2.5 py-1 rounded bg-[#C5FF45]/10">
+                  <div className="flex items-center justify-between mb-5">
+                    <span className="text-[11px] font-mono font-bold text-[#F59E0B] px-2 py-0.5 rounded bg-[#F59E0B]/10 border border-[#F59E0B]/25">
                       STEP {item.step}
                     </span>
-                    <item.icon size={18} className="text-[#A3A9B5] group-hover:text-white transition" />
+                    <item.icon size={17} className="text-[#8E96A5]" />
                   </div>
-                  <h3 className="text-lg font-bold text-white mb-2">{item.title}</h3>
-                  <p className="text-xs text-[#A3A9B5] leading-relaxed">{item.desc}</p>
+                  <h3 className="text-base font-semibold text-white mb-2">{item.title}</h3>
+                  <p className="text-xs text-[#9DA5B4] leading-relaxed">{item.desc}</p>
                 </div>
-                <div className="pt-6 mt-6 border-t border-[#23272E] flex items-center gap-1.5 text-[11px] font-mono text-[#C5FF45]">
-                  <span>Ready to run</span>
+                <div className="pt-4 mt-5 border-t border-[#262B35] flex items-center gap-1.5 text-[11px] font-mono text-[#22C55E]">
                   <Check size={12} />
+                  <span>Production verified</span>
                 </div>
               </div>
             ))}
@@ -994,121 +995,111 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* =========================================================================
-          SECTION 7: ILLUSTRATED RESOURCES SECTION (LaunchDarkly Screenshot 1 Bottom)
+          SECTION 7: TECHNICAL RESOURCES & DEMO
           ========================================================================= */}
-      <section id="resources" className="py-20 lg:py-24 bg-[#121316] border-b border-[#23272E]">
+      <section id="resources" className="py-20 lg:py-24 bg-[#0B0C0E] border-b border-[#232730]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="mb-14">
-            <span className="text-xs uppercase font-mono tracking-widest text-[#C5FF45] block mb-3 font-bold">
-              Knowledge Hub
+          <div className="mb-12">
+            <span className="text-[11px] uppercase font-mono tracking-[0.14em] text-[#F59E0B] block mb-2.5">
+              Developer Resources
             </span>
-            <h2 className="text-4xl sm:text-5xl font-extrabold text-white tracking-tight">
-              Resources to get started.
+            <h2 className="text-3xl sm:text-5xl font-bold text-white tracking-tight">
+              Explore the platform.
             </h2>
           </div>
 
-          {/* 4 Illustrated Cards in a Row (Screenshot 1 Bottom Pattern) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            {/* Resource Card 1: Orange cloud with Pencil */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             <a
               href="#workflow"
-              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#FF6B35]/50 transition-all min-h-[300px]"
+              className="rounded-xl bg-[#111317] border border-[#262B35] p-6 flex flex-col justify-between group hover:border-[#EA580C]/50 transition-colors min-h-[280px]"
             >
-              {/* Graphic background */}
-              <div className="h-32 rounded-xl bg-[#221B1A] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
-                  <path d="M0 120 C 40 60, 100 40, 160 70 C 180 80, 190 100, 200 120 Z" fill="#FF6B35" />
+              <div className="h-28 rounded-lg bg-[#171210] border border-[#262B35] relative overflow-hidden mb-5 flex items-center justify-center">
+                <svg viewBox="0 0 200 100" className="w-full h-full opacity-80">
+                  <path d="M10 80 Q 70 25, 190 45" stroke="#EA580C" strokeWidth="2.5" fill="none" />
+                  <circle cx="95" cy="48" r="4" fill="#F59E0B" />
                 </svg>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <FileText size={32} className="text-white drop-shadow-md" />
-                </div>
+                <FileText size={24} className="text-[#F2F4F7] absolute" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white mb-1.5">Check out the guide.</h3>
-                <span className="text-[11px] uppercase font-mono text-[#FF6B35] font-bold block mb-2">Guides</span>
-                <p className="text-xs text-[#A3A9B5] leading-relaxed">
-                  Read about Switchyard release patterns, ring deployments, and local evaluation architecture.
+                <span className="text-[10px] uppercase font-mono text-[#EA580C] font-bold block mb-1.5">Workflow</span>
+                <h3 className="text-base font-semibold text-white mb-1.5">Quickstart Lifecycle</h3>
+                <p className="text-xs text-[#9DA5B4] leading-relaxed">
+                  Walk through progressive rings, segments, and environment-scoped rollouts.
                 </p>
               </div>
-              <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
-                <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
+              <div className="pt-4 mt-4 border-t border-[#262B35] flex justify-end">
+                <ArrowRight size={14} className="text-[#9DA5B4] group-hover:text-[#F59E0B] transition" />
               </div>
             </a>
 
-            {/* Resource Card 2: Blue starburst with Docs */}
             <a
               href="#showcase"
-              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#38BDF8]/50 transition-all min-h-[300px]"
+              className="rounded-xl bg-[#111317] border border-[#262B35] p-6 flex flex-col justify-between group hover:border-[#F59E0B]/50 transition-colors min-h-[280px]"
             >
-              <div className="h-32 rounded-xl bg-[#16212E] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
-                  <polygon points="100,10 125,50 170,55 135,85 145,130 100,105 55,130 65,85 30,55 75,50" fill="#38BDF8" opacity="0.8" />
+              <div className="h-28 rounded-lg bg-[#15181E] border border-[#262B35] relative overflow-hidden mb-5 flex items-center justify-center">
+                <svg viewBox="0 0 200 100" className="w-full h-full opacity-75">
+                  <line x1="20" y1="25" x2="180" y2="25" stroke="#363D4B" strokeWidth="1.5" strokeDasharray="4 4" />
+                  <line x1="20" y1="50" x2="180" y2="50" stroke="#F59E0B" strokeWidth="2" />
+                  <line x1="20" y1="75" x2="180" y2="75" stroke="#363D4B" strokeWidth="1.5" strokeDasharray="4 4" />
                 </svg>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <Terminal size={32} className="text-white drop-shadow-md" />
-                </div>
+                <Terminal size={24} className="text-[#F2F4F7] absolute" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white mb-1.5">Explore our SDK docs.</h3>
-                <span className="text-[11px] uppercase font-mono text-[#38BDF8] font-bold block mb-2">Documentation</span>
-                <p className="text-xs text-[#A3A9B5] leading-relaxed">
-                  Learn best practices for integrating the Node.js and React SDKs with ETag polling.
+                <span className="text-[10px] uppercase font-mono text-[#F59E0B] font-bold block mb-1.5">SDK Docs</span>
+                <h3 className="text-base font-semibold text-white mb-1.5">Node & React SDKs</h3>
+                <p className="text-xs text-[#9DA5B4] leading-relaxed">
+                  Integrate local snapshot evaluation or client-key remote evaluation cleanly.
                 </p>
               </div>
-              <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
-                <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
+              <div className="pt-4 mt-4 border-t border-[#262B35] flex justify-end">
+                <ArrowRight size={14} className="text-[#9DA5B4] group-hover:text-[#F59E0B] transition" />
               </div>
             </a>
 
-            {/* Resource Card 3: Pink wave with Video Demo */}
             <a
               href={DEMO_URL || '/signup'}
               target={DEMO_URL ? '_blank' : undefined}
               rel={DEMO_URL ? 'noreferrer' : undefined}
-              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#FF3B81]/50 transition-all min-h-[300px]"
+              className="rounded-xl bg-[#111317] border border-[#262B35] p-6 flex flex-col justify-between group hover:border-[#22C55E]/50 transition-colors min-h-[280px]"
             >
-              <div className="h-32 rounded-xl bg-[#281822] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
-                  <path d="M0 120 C 50 40, 150 20, 200 100 L 200 120 Z" fill="#FF3B81" />
+              <div className="h-28 rounded-lg bg-[#101A14] border border-[#262B35] relative overflow-hidden mb-5 flex items-center justify-center">
+                <svg viewBox="0 0 200 100" className="w-full h-full opacity-80">
+                  <path d="M0 75 L70 75 L105 35 L200 35" stroke="#22C55E" strokeWidth="2.5" fill="none" />
                 </svg>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <Play size={32} className="text-white drop-shadow-md" />
-                </div>
+                <Play size={24} className="text-[#F2F4F7] absolute" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white mb-1.5">Watch live demo.</h3>
-                <span className="text-[11px] uppercase font-mono text-[#FF3B81] font-bold block mb-2">Interactive Store</span>
-                <p className="text-xs text-[#A3A9B5] leading-relaxed">
-                  Experience dynamic discount banners and instant checkout rollouts in the demo store.
+                <span className="text-[10px] uppercase font-mono text-[#22C55E] font-bold block mb-1.5">Interactive App</span>
+                <h3 className="text-base font-semibold text-white mb-1.5">Parcel & Co. Demo</h3>
+                <p className="text-xs text-[#9DA5B4] leading-relaxed">
+                  See live flag toggles change checkout flow, banners, and cart limits in real time.
                 </p>
               </div>
-              <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
-                <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
+              <div className="pt-4 mt-4 border-t border-[#262B35] flex justify-end">
+                <ArrowRight size={14} className="text-[#9DA5B4] group-hover:text-[#22C55E] transition" />
               </div>
             </a>
 
-            {/* Resource Card 4: Lime radiant lines with Architecture Spec */}
             <a
               href="#proof"
-              className="rounded-2xl bg-[#17191E] border border-[#262B35] p-6 flex flex-col justify-between overflow-hidden relative group hover:border-[#C5FF45]/50 transition-all min-h-[300px]"
+              className="rounded-xl bg-[#111317] border border-[#262B35] p-6 flex flex-col justify-between group hover:border-[#94A3B8]/50 transition-colors min-h-[280px]"
             >
-              <div className="h-32 rounded-xl bg-[#202917] relative overflow-hidden mb-5 flex items-center justify-center">
-                <svg viewBox="0 0 200 120" preserveAspectRatio="none" className="w-full h-full">
-                  <polygon points="0,120 200,0 200,120" fill="#C5FF45" />
+              <div className="h-28 rounded-lg bg-[#14171D] border border-[#262B35] relative overflow-hidden mb-5 flex items-center justify-center">
+                <svg viewBox="0 0 200 100" className="w-full h-full opacity-80">
+                  <circle cx="100" cy="50" r="34" stroke="#94A3B8" strokeWidth="1.5" fill="none" strokeDasharray="5 4" />
+                  <circle cx="100" cy="50" r="20" stroke="#F59E0B" strokeWidth="2" fill="none" />
                 </svg>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <Zap size={32} className="text-black drop-shadow-md" />
-                </div>
+                <Zap size={24} className="text-[#F59E0B] absolute" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white mb-1.5">Architecture deep-dive.</h3>
-                <span className="text-[11px] uppercase font-mono text-[#C5FF45] font-bold block mb-2">Specification</span>
-                <p className="text-xs text-[#A3A9B5] leading-relaxed">
-                  Review the mathematical stability of SHA-256 bucketing and HTTP ETag snapshot delivery.
+                <span className="text-[10px] uppercase font-mono text-[#94A3B8] font-bold block mb-1.5">Specification</span>
+                <h3 className="text-base font-semibold text-white mb-1.5">Architecture Deep-Dive</h3>
+                <p className="text-xs text-[#9DA5B4] leading-relaxed">
+                  Inspect SHA-256 bucketing math, optimistic 409 locks, and DDSketch guardrails.
                 </p>
               </div>
-              <div className="pt-4 mt-4 border-t border-[#23272E] flex justify-end">
-                <ArrowRight size={14} className="text-[#A3A9B5] group-hover:text-white transition" />
+              <div className="pt-4 mt-4 border-t border-[#262B35] flex justify-end">
+                <ArrowRight size={14} className="text-[#9DA5B4] group-hover:text-white transition" />
               </div>
             </a>
           </div>
@@ -1116,37 +1107,46 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* =========================================================================
-          SECTION 8: DRAMATIC FINAL CALL TO ACTION (LaunchDarkly Screenshot 3 & 1 Bottom)
+          SECTION 8: CLOSING SIGNAL STAGE
           ========================================================================= */}
-      <section className="relative py-24 lg:py-28 bg-[#101115] overflow-hidden border-b border-[#23272E]">
-        {/* Pink and Electric Lime Organic Wave Art */}
-        <div className="absolute bottom-0 left-0 right-0 h-48 pointer-events-none opacity-80">
+      <section className="relative py-24 lg:py-28 bg-[#0E1014] overflow-hidden border-b border-[#232730]">
+        {/* Architectural Interlocking Rail Wave SVG */}
+        <div className="absolute bottom-0 left-0 right-0 h-44 pointer-events-none opacity-60">
           <svg viewBox="0 0 1200 160" preserveAspectRatio="none" fill="none" className="w-full h-full">
             <path
-              d="M0 160 C 300 40, 700 30, 1200 120 L 1200 160 Z"
-              fill="#FF3B81"
-              opacity="0.85"
+              d="M0 135 H 360 C 500 135, 580 55, 760 55 H 1200"
+              stroke="#F59E0B"
+              strokeWidth="2.5"
+            />
+            <path
+              d="M0 145 H 480 C 620 145, 700 85, 920 85 H 1200"
+              stroke="#EA580C"
+              strokeWidth="1.5"
+              strokeDasharray="8 6"
             />
           </svg>
         </div>
 
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 text-center relative z-10">
-          <span className="text-xs uppercase font-mono font-black tracking-widest text-[#C5FF45] mb-4 inline-block">
-            Production Ready
+          <span className="text-[11px] uppercase font-mono font-bold tracking-[0.16em] text-[#F59E0B] mb-4 inline-block">
+            Ready For Production
           </span>
-          <h2 className="text-5xl sm:text-6xl lg:text-7xl font-black text-white tracking-tight leading-[1.08] mb-6">
+          <h2 className="text-4xl sm:text-6xl lg:text-7xl font-bold text-white tracking-tight leading-[1.06] mb-5">
             Ship code.
             <br />
-            <span className="text-[#C5FF45]">Control the release.</span>
+            <span className="text-[#F59E0B]">Switch the release.</span>
           </h2>
-          <p className="text-base sm:text-lg text-[#A3A9B5] max-w-xl mx-auto mb-10 leading-relaxed font-normal">
-            Take command of application behaviour across Development, Staging, and Production with Switchyard.
+          <p className="text-base sm:text-lg text-[#9DA5B4] max-w-xl mx-auto mb-10 leading-relaxed">
+            Provision your organization with Development, Staging, and Production pipelines in under a minute.
           </p>
 
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3.5">
             <Link to="/signup" className="w-full sm:w-auto">
-              <button className="w-full sm:w-auto h-12 bg-[#C5FF45] hover:bg-[#b8f536] text-black font-extrabold text-sm px-8 rounded-full transition-all shadow-xl hover:shadow-[#C5FF45]/30 flex items-center justify-center gap-2">
-                <span>Start Free Trial</span>
+              <button
+                type="button"
+                className="w-full sm:w-auto h-11 bg-[#F59E0B] hover:bg-[#FBBF24] text-[#0B0C0E] font-bold text-sm px-7 rounded-md transition-colors flex items-center justify-center gap-2"
+              >
+                <span>Create Workspace</span>
                 <ArrowRight size={15} strokeWidth={2.5} />
               </button>
             </Link>
@@ -1155,15 +1155,15 @@ export const LandingPage: React.FC = () => {
                 href={DEMO_URL}
                 target="_blank"
                 rel="noreferrer"
-                className="w-full sm:w-auto h-12 bg-[#1A1D24] hover:bg-[#232730] text-white font-bold text-sm px-8 rounded-full border border-white/10 transition-all flex items-center justify-center gap-2"
+                className="w-full sm:w-auto h-11 bg-[#171A20] hover:bg-[#1F242C] text-white font-semibold text-sm px-7 rounded-md border border-[#363D4B] transition-colors flex items-center justify-center gap-2"
               >
                 <span>Launch Demo Store</span>
-                <ExternalLink size={14} />
+                <ExternalLink size={14} className="text-[#F59E0B]" />
               </a>
             ) : (
               <a
                 href="#showcase"
-                className="w-full sm:w-auto h-12 bg-[#1A1D24] hover:bg-[#232730] text-white font-bold text-sm px-8 rounded-full border border-white/10 transition-all flex items-center justify-center gap-2"
+                className="w-full sm:w-auto h-11 bg-[#171A20] hover:bg-[#1F242C] text-white font-semibold text-sm px-7 rounded-md border border-[#363D4B] transition-colors flex items-center justify-center gap-2"
               >
                 <span>Explore Capabilities</span>
                 <ArrowRight size={14} />
@@ -1174,88 +1174,73 @@ export const LandingPage: React.FC = () => {
       </section>
 
       {/* =========================================================================
-          SECTION 9: POLISHED EDITORIAL FOOTER
+          SECTION 9: FOOTER
           ========================================================================= */}
-      <footer className="bg-[#0B0C0E] py-16 text-[#A3A9B5] text-xs">
+      <footer className="bg-[#08090B] py-14 text-[#9DA5B4] text-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-8 mb-12">
-            {/* Col 1: Brand Info */}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-8 mb-10">
             <div className="col-span-2">
-              <div className="flex items-center gap-2.5 mb-4">
-                <div className="w-7 h-7 rounded-lg bg-[#C5FF45] text-black flex items-center justify-center font-bold text-sm">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                    <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-                    <line x1="4" y1="22" x2="4" y2="15" />
-                  </svg>
-                </div>
-                <span className="font-extrabold text-base text-white tracking-tight">Switchyard</span>
+              <div className="flex items-center gap-2.5 mb-3.5">
+                <SwitchyardMark size={26} />
+                <span className="font-bold text-base text-white tracking-tight">Switchyard</span>
               </div>
-              <p className="text-xs text-[#6F7684] max-w-sm leading-relaxed mb-4">
-                Enterprise feature management and remote configuration runtime. Roll out gradually, target precisely, and protect production.
+              <p className="text-xs text-[#6C7486] max-w-sm leading-relaxed mb-4">
+                Deterministic feature flags, progressive rollouts, production approvals, and telemetry guardrails.
               </p>
-              <div className="flex items-center gap-2 text-[11px] font-mono text-[#3DD68C]">
-                <span className="w-2 h-2 rounded-full bg-[#3DD68C] animate-pulse" />
-                All Systems Operational
+              <div className="flex items-center gap-2 text-[11px] font-mono text-[#22C55E]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#22C55E]" />
+                <span>PostgreSQL + Local SDK Control Plane</span>
               </div>
             </div>
 
-            {/* Col 2: Product */}
             <div>
-              <h4 className="font-bold text-white uppercase tracking-wider text-[11px] mb-4">Product</h4>
-              <ul className="space-y-2.5">
+              <h4 className="font-semibold text-white uppercase font-mono tracking-wider text-[11px] mb-3.5">Product</h4>
+              <ul className="space-y-2">
                 <li><a href="#showcase" className="hover:text-white transition">Feature Flags</a></li>
                 <li><a href="#showcase" className="hover:text-white transition">Progressive Rollouts</a></li>
-                <li><a href="#proof" className="hover:text-white transition">Kill Switch Safety</a></li>
+                <li><a href="#proof" className="hover:text-white transition">Guardrail Safety</a></li>
                 <li><a href="#showcase" className="hover:text-white transition">Local SDK Engine</a></li>
               </ul>
             </div>
 
-            {/* Col 3: Architecture */}
             <div>
-              <h4 className="font-bold text-white uppercase tracking-wider text-[11px] mb-4">Architecture</h4>
-              <ul className="space-y-2.5">
-                <li><a href="#workflow" className="hover:text-white transition">SHA-256 Hashing</a></li>
+              <h4 className="font-semibold text-white uppercase font-mono tracking-wider text-[11px] mb-3.5">Architecture</h4>
+              <ul className="space-y-2">
+                <li><a href="#workflow" className="hover:text-white transition">SHA-256 Bucketing</a></li>
                 <li><a href="#workflow" className="hover:text-white transition">HTTP 304 ETags</a></li>
                 <li><a href="#proof" className="hover:text-white transition">Tenant Isolation</a></li>
-                <li><a href="#workflow" className="hover:text-white transition">Optimistic Locking</a></li>
+                <li><a href="#workflow" className="hover:text-white transition">Optimistic 409 Locks</a></li>
               </ul>
             </div>
 
-            {/* Col 4: Resources */}
             <div>
-              <h4 className="font-bold text-white uppercase tracking-wider text-[11px] mb-4">Resources</h4>
-              <ul className="space-y-2.5">
-                <li><a href="#resources" className="hover:text-white transition">Quickstart Guide</a></li>
-                <li><a href="#resources" className="hover:text-white transition">Node.js SDK</a></li>
+              <h4 className="font-semibold text-white uppercase font-mono tracking-wider text-[11px] mb-3.5">Access</h4>
+              <ul className="space-y-2">
+                <li><Link to="/signup" className="hover:text-[#F59E0B] transition">Create Organization</Link></li>
+                <li><Link to="/login" className="hover:text-white transition">Sign In</Link></li>
+                <li><a href="#resources" className="hover:text-white transition">SDK Quickstart</a></li>
                 {DEMO_URL && (
                   <li>
                     <a
                       href={DEMO_URL}
                       target="_blank"
                       rel="noreferrer"
-                      className="hover:text-[#C5FF45] transition flex items-center gap-1"
+                      className="hover:text-[#F59E0B] transition inline-flex items-center gap-1"
                     >
-                      <span>Demo Store</span>
+                      <span>Parcel & Co. Demo</span>
                       <ExternalLink size={10} />
                     </a>
                   </li>
                 )}
-                <li>
-                  <Link to="/login" className="hover:text-white transition">
-                    Dashboard Login
-                  </Link>
-                </li>
               </ul>
             </div>
           </div>
 
-          {/* Bottom Copyright */}
-          <div className="pt-8 border-t border-[#1C1F26] flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-[#6F7684]">
-            <p>© {new Date().getFullYear()} Switchyard Platform Inc. All rights reserved.</p>
-            <div className="flex items-center gap-6">
-              <span className="hover:text-white transition cursor-pointer">Privacy Policy</span>
-              <span className="hover:text-white transition cursor-pointer">Terms of Service</span>
-              <span className="hover:text-white transition cursor-pointer">Security Overview</span>
+          <div className="pt-6 border-t border-[#171A20] flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-[#6C7486]">
+            <p>© {new Date().getFullYear()} Switchyard. Deterministic release control plane.</p>
+            <div className="flex items-center gap-5 font-mono">
+              <a href="#proof" className="hover:text-white transition">Security Model</a>
+              <a href="#showcase" className="hover:text-white transition">Evaluation Spec</a>
             </div>
           </div>
         </div>
@@ -1263,4 +1248,5 @@ export const LandingPage: React.FC = () => {
     </div>
   );
 };
+
 export default LandingPage;

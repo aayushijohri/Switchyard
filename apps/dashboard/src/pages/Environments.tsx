@@ -8,6 +8,8 @@ import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
 import { Input } from '../components/ui/Input.js';
+import { PageHeader } from '../components/ui/PageHeader.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 
 export const EnvironmentsPage: React.FC = () => {
   const { projectKey = 'my-first-project' } = useParams();
@@ -18,7 +20,7 @@ export const EnvironmentsPage: React.FC = () => {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
-  const [color, setColor] = useState('#38BDF8');
+  const [color, setColor] = useState('#F59E0B');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [banner, setBanner] = useState<{ type: 'error' | 'success'; msg: string } | null>(null);
@@ -76,54 +78,46 @@ export const EnvironmentsPage: React.FC = () => {
   const environments = data?.items || [];
 
   return (
-    <div className="space-y-6 max-w-6xl">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-text-1">Environments & Governance</h1>
-          <p className="text-xs text-text-2 mt-0.5">
-            Isolate flag states, snapshot versions, SDK credentials, and peer-approval rules per environment.
-          </p>
-        </div>
-        <Button variant="primary" size="sm" onClick={() => setIsAddOpen(true)} className="gap-1.5 self-start">
-          <Plus size={14} /> Add Environment
-        </Button>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Runtime & Audit // Deployment Targets"
+        title="Environments & Governance"
+        description="Isolate flag evaluations, snapshot versions, SDK credentials, and peer-approval locks per environment."
+        actions={
+          <Button variant="primary" size="sm" onClick={() => setIsAddOpen(true)} className="gap-1.5">
+            <Plus size={14} /> Add Environment
+          </Button>
+        }
+      />
 
       {banner && (
-        <div
-          className={`p-3 rounded-lg border text-xs flex items-center justify-between ${
-            banner.type === 'error'
-              ? 'bg-danger/10 border-danger/25 text-danger'
-              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
-          }`}
-        >
-          <span>{banner.msg}</span>
-          <button onClick={() => setBanner(null)} className="underline ml-3">Dismiss</button>
-        </div>
+        <NoticeBanner variant={banner.type === 'error' ? 'danger' : 'success'} onDismiss={() => setBanner(null)}>
+          {banner.msg}
+        </NoticeBanner>
       )}
 
-      <div className="bg-bg-1 border border-border rounded-xl overflow-hidden shadow-sm">
+      <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
-          <div className="p-8 text-center text-xs text-text-3">Loading environments...</div>
+          <div className="p-8 text-center text-xs font-mono text-text-3">Loading environments...</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-bg-2/60 border-b border-border text-text-2">
-                <tr>
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-bg-2/70 border-b border-border text-[11px] font-mono text-text-3 uppercase tracking-wider">
                   <th className="py-2.5 px-4 font-medium">Environment</th>
-                  <th className="py-2.5 px-3 font-medium">Snapshot</th>
+                  <th className="py-2.5 px-3 font-medium">Snapshot Version</th>
                   <th className="py-2.5 px-3 font-medium text-center">Active Keys</th>
                   <th className="py-2.5 px-3 font-medium">Require Approval</th>
                   <th className="py-2.5 px-3 font-medium">Block Self-Approval</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Actions</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Credentials</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {environments.map((env) => (
-                  <tr key={env.id} className="hover:bg-bg-2/30 transition">
+                  <tr key={env.id} className="hover:bg-bg-2/35 transition-colors">
                     <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-2 font-medium text-text-1">
-                        <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: env.color }} />
+                      <div className="flex items-center gap-2.5 font-semibold text-text-1">
+                        <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: env.color }} />
                         <span>{env.name}</span>
                       </div>
                       <span className="font-mono text-[11px] text-text-3">{env.key}</span>
@@ -131,7 +125,7 @@ export const EnvironmentsPage: React.FC = () => {
                     <td className="py-3.5 px-3">
                       <Badge variant="accent">v{env.snapshotVersion}</Badge>
                     </td>
-                    <td className="py-3.5 px-3 text-center font-mono text-text-2">{env.apiKeyCount}</td>
+                    <td className="py-3.5 px-3 text-center font-mono text-text-1 tabular-nums">{env.apiKeyCount}</td>
                     <td className="py-3.5 px-3">
                       <button
                         type="button"
@@ -143,9 +137,9 @@ export const EnvironmentsPage: React.FC = () => {
                           })
                         }
                         title={isOwner ? 'Toggle approval requirement' : 'Owner role required'}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition disabled:opacity-50 ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-mono transition disabled:opacity-50 ${
                           env.requireApproval
-                            ? 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+                            ? 'bg-warning/10 border-warning/30 text-warning font-semibold'
                             : 'bg-bg-2 border-border text-text-3'
                         }`}
                       >
@@ -164,9 +158,9 @@ export const EnvironmentsPage: React.FC = () => {
                           })
                         }
                         title={isOwner ? 'Toggle separation of duties' : 'Owner role required'}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-mono transition disabled:opacity-40 ${
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-mono transition disabled:opacity-40 ${
                           env.requireSelfApprovalBlock && env.requireApproval
-                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                            ? 'bg-success/10 border-success/30 text-success font-semibold'
                             : 'bg-bg-2 border-border text-text-3'
                         }`}
                       >
@@ -177,7 +171,7 @@ export const EnvironmentsPage: React.FC = () => {
                     <td className="py-3.5 px-4 text-right">
                       <Link
                         to={`/p/${projectKey}/sdk`}
-                        className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
+                        className="inline-flex items-center gap-1 font-mono text-xs text-accent hover:underline"
                       >
                         <Key size={12} /> Manage Keys
                       </Link>
@@ -194,7 +188,7 @@ export const EnvironmentsPage: React.FC = () => {
         isOpen={isAddOpen}
         onClose={() => setIsAddOpen(false)}
         title="Add Environment"
-        description="Creates a new deployment target with independent flag configurations."
+        description="Creates an independent target with isolated snapshot state and API credentials."
       >
         <form onSubmit={handleCreate} className="space-y-4">
           <Input
@@ -221,15 +215,15 @@ export const EnvironmentsPage: React.FC = () => {
           />
 
           <div>
-            <label className="text-xs text-text-2 block mb-1">Color Indicator</label>
+            <label className="text-xs font-medium text-text-2 block mb-1.5">Signal Color Indicator</label>
             <div className="flex items-center gap-2">
-              {['#38BDF8', '#3DD68C', '#F5A524', '#F2555A', '#A855F7'].map((c) => (
+              {['#F59E0B', '#EA580C', '#22C55E', '#94A3B8', '#EF4444'].map((c) => (
                 <button
                   key={c}
                   type="button"
                   onClick={() => setColor(c)}
-                  className={`w-6 h-6 rounded-full border-2 transition ${
-                    color === c ? 'border-white scale-110' : 'border-transparent'
+                  className={`w-6 h-6 rounded border-2 transition ${
+                    color === c ? 'border-text-1 scale-110' : 'border-transparent'
                   }`}
                   style={{ backgroundColor: c }}
                 />
@@ -237,9 +231,9 @@ export const EnvironmentsPage: React.FC = () => {
             </div>
           </div>
 
-          {error && <p className="text-xs text-danger">{error}</p>}
+          {error && <NoticeBanner variant="danger">{error}</NoticeBanner>}
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button type="button" variant="ghost" onClick={() => setIsAddOpen(false)}>
               Cancel
             </Button>

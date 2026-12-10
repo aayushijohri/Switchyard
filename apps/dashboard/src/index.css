@@ -3,41 +3,49 @@
 @tailwind utilities;
 
 :root, [data-theme="dark"] {
-  --bg-0: #090a0d;
-  --bg-1: #101216;
-  --bg-2: #16191f;
-  --bg-3: #1e222a;
-  --border: #232832;
-  --border-strong: #323947;
-  --text-1: #f0f2f5;
-  --text-2: #9ba3b2;
-  --text-3: #687080;
-  --accent: #38bdf8;
-  --lime: #c5ff45;
-  --success: #3dd68c;
-  --warning: #f5a524;
-  --danger: #f2555a;
+  --bg-0: #0b0c0e;
+  --bg-1: #111317;
+  --bg-2: #171a20;
+  --bg-3: #1f242c;
+  --border: #262b35;
+  --border-strong: #363d4b;
+  --text-1: #f2f4f7;
+  --text-2: #a0a8b7;
+  --text-3: #6c7486;
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-ink: #0b0c0e;
+  --accent-soft: rgba(245, 158, 11, 0.12);
+  --copper: #ea580c;
+  --steel: #94a3b8;
+  --success: #22c55e;
+  --warning: #eab308;
+  --danger: #ef4444;
 }
 
 [data-theme="light"] {
-  --bg-0: #f6f7f9;
-  --bg-1: #ffffff;
-  --bg-2: #eef0f4;
-  --bg-3: #e4e7ed;
-  --border: #dfe3ea;
-  --border-strong: #c5ccd8;
-  --text-1: #111419;
-  --text-2: #4b5262;
-  --text-3: #757e8f;
-  --accent: #0284c7;
-  --lime: #65a30d;
+  --bg-0: #f4f3ef;
+  --bg-1: #fbfaf8;
+  --bg-2: #eceae3;
+  --bg-3: #e1ded5;
+  --border: #dcd7cc;
+  --border-strong: #c4bdb0;
+  --text-1: #161614;
+  --text-2: #504e46;
+  --text-3: #767268;
+  --accent: #c2410c;
+  --accent-hover: #9a3412;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(194, 65, 12, 0.10);
+  --copper: #b45309;
+  --steel: #475569;
   --success: #15803d;
   --warning: #b45309;
   --danger: #dc2626;
 }
 
 body {
-  font-family: Inter, 'Geist Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: 'Geist', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   background-color: var(--bg-0);
   color: var(--text-1);
   -webkit-font-smoothing: antialiased;
@@ -45,6 +53,14 @@ body {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Subtle architectural grid overlay reserved cleanly for hero / status headers */
+.sy-grid-surface {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--border) 42%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--border) 42%, transparent) 1px, transparent 1px);
+  background-size: 40px 40px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -4,6 +4,7 @@ import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '../lib/authContext.js';
 import { Input } from '../components/ui/Input.js';
 import { Button } from '../components/ui/Button.js';
+import { SwitchyardMark } from '../components/ui/SwitchyardMark.js';
 
 export const LoginPage: React.FC = () => {
   const { login } = useAuth();
@@ -32,22 +33,27 @@ export const LoginPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-bg-0 flex flex-col items-center justify-center p-4">
+    <div className="min-h-screen bg-bg-0 sy-grid-surface flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-sm space-y-5">
-        <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-text-3 hover:text-text-1 transition">
+        <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-mono text-text-3 hover:text-text-1 transition">
           <ArrowLeft size={13} /> Back to Switchyard
         </Link>
 
-        <div className="bg-bg-1 border border-border rounded-xl p-6 shadow-xl space-y-6">
+        <div className="bg-bg-1 border border-border rounded-lg p-6 shadow-xl space-y-6">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2.5 mb-3">
-              <div className="w-7 h-7 rounded-md bg-[#C5FF45] text-black flex items-center justify-center font-black text-sm">
-                S
+              <SwitchyardMark size={28} />
+              <div>
+                <span className="font-semibold text-sm text-text-1 tracking-tight block leading-none">
+                  Switchyard
+                </span>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-text-3">
+                  Control Plane
+                </span>
               </div>
-              <span className="font-bold text-sm text-text-1 tracking-tight">Switchyard</span>
             </div>
-            <h1 className="text-lg font-semibold text-text-1 tracking-tight">Sign in to Control Plane</h1>
-            <p className="text-xs text-text-2">Manage feature flags, progressive rollouts, and environments.</p>
+            <h1 className="text-lg font-semibold text-text-1 tracking-tight">Sign in to workspace</h1>
+            <p className="text-xs text-text-2">Manage feature flags, deterministic rollouts, and environment safety.</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -79,7 +85,7 @@ export const LoginPage: React.FC = () => {
             </Button>
           </form>
 
-          <p className="text-center text-xs text-text-3 pt-2 border-t border-border">
+          <p className="text-center text-xs text-text-3 pt-3 border-t border-border">
             Need a workspace?{' '}
             <Link to="/signup" className="text-accent hover:underline font-medium">
               Create an organization

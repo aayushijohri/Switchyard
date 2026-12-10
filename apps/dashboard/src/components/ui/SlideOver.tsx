@@ -21,21 +21,23 @@ export const SlideOver: React.FC<SlideOverProps> = ({ isOpen, onClose, title, de
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 overflow-hidden">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-xs transition-opacity" onClick={onClose} />
+    <div className="fixed inset-0 z-50 overflow-hidden" role="dialog" aria-modal="true">
+      <div className="absolute inset-0 bg-black/65 backdrop-blur-xs transition-opacity" onClick={onClose} />
 
-      <div className="fixed inset-y-0 right-0 max-w-full flex pl-10">
-        <div className="w-screen max-w-lg bg-bg-1 border-l border-border shadow-2xl flex flex-col z-10">
-          <div className="flex items-center justify-between p-5 border-b border-border">
+      <div className="fixed inset-y-0 right-0 max-w-full flex pl-8">
+        <div className="w-screen max-w-lg bg-bg-1 border-l border-border-strong shadow-2xl flex flex-col z-10">
+          <div className="flex items-start justify-between px-5 py-4 border-b border-border bg-bg-2/40">
             <div>
-              <h2 className="text-base font-semibold text-text-1">{title}</h2>
+              <h2 className="text-sm font-semibold text-text-1 tracking-tight">{title}</h2>
               {description && <p className="text-xs text-text-2 mt-0.5">{description}</p>}
             </div>
             <button
+              type="button"
               onClick={onClose}
-              className="p-1 rounded text-text-3 hover:text-text-1 hover:bg-bg-2 transition"
+              aria-label="Close drawer"
+              className="p-1 rounded text-text-3 hover:text-text-1 hover:bg-bg-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <X size={18} />
+              <X size={16} />
             </button>
           </div>
 

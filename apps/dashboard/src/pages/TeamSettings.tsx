@@ -6,6 +6,8 @@ import { Button } from '../components/ui/Button.js';
 import { Input } from '../components/ui/Input.js';
 import { Modal } from '../components/ui/Modal.js';
 import { Badge } from '../components/ui/Badge.js';
+import { PageHeader } from '../components/ui/PageHeader.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { Trash2 } from 'lucide-react';
 
 export const TeamSettingsPage: React.FC = () => {
@@ -76,117 +78,116 @@ export const TeamSettingsPage: React.FC = () => {
   const members = data?.items || [];
 
   return (
-    <div className="space-y-6 max-w-6xl">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-text-1">Team & Organization Settings</h1>
-        <p className="text-xs text-text-2 mt-0.5">
-          Manage organization details, role-based permissions, and last-owner safety invariants.
-        </p>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Workspace // Governance"
+        title="Team & Organization Settings"
+        description="Manage tenant identity, role-based access control, and PostgreSQL last-owner safety invariants."
+      />
 
       {feedback && (
-        <div
-          className={`p-3 rounded-lg border text-xs flex items-center justify-between ${
-            feedback.type === 'error'
-              ? 'bg-danger/10 border-danger/25 text-danger'
-              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
-          }`}
-        >
-          <span>{feedback.msg}</span>
-          <button onClick={() => setFeedback(null)} className="underline ml-3">Dismiss</button>
-        </div>
+        <NoticeBanner variant={feedback.type === 'error' ? 'danger' : 'success'} onDismiss={() => setFeedback(null)}>
+          {feedback.msg}
+        </NoticeBanner>
       )}
 
-      {/* Organization Profile Card */}
-      <div className="bg-bg-1 border border-border rounded-xl p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold text-text-1">Organization Details</h2>
-          <Badge variant="neutral">slug: {organization?.slug}</Badge>
-        </div>
-        <form onSubmit={handleUpdateOrg} className="space-y-4 max-w-md">
-          <Input
-            label="Organization Name"
-            value={orgName}
-            onChange={(e) => setOrgName(e.target.value)}
-            disabled={!isOwner}
-            required
-          />
-          {isOwner && (
-            <Button type="submit" variant="secondary" size="sm" loading={updatingOrg}>
-              Save Organization
-            </Button>
-          )}
-        </form>
-      </div>
-
-      {/* Members Table */}
-      <div className="bg-bg-1 border border-border rounded-xl overflow-hidden shadow-sm">
-        <div className="p-4 border-b border-border flex items-center justify-between">
-          <h2 className="text-xs font-semibold text-text-2 uppercase tracking-wider">
-            Organization Members ({members.length})
-          </h2>
-          <span className="text-[11px] text-text-3">At least 1 owner is always enforced</span>
-        </div>
-
-        {isLoading ? (
-          <div className="p-8 text-center text-xs text-text-3">Loading members...</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-bg-2/60 border-b border-border text-text-2">
-                <tr>
-                  <th className="py-2.5 px-4 font-medium">Member</th>
-                  <th className="py-2.5 px-4 font-medium">Email</th>
-                  <th className="py-2.5 px-4 font-medium">Role</th>
-                  <th className="py-2.5 px-4 font-medium">Joined</th>
-                  {isOwner && <th className="py-2.5 px-4 font-medium text-right">Actions</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {members.map((m) => (
-                  <tr key={m.id} className="hover:bg-bg-2/30 transition">
-                    <td className="py-3 px-4 font-medium text-text-1">
-                      {m.name} {m.userId === user?.id && <Badge variant="accent" className="ml-1.5">You</Badge>}
-                    </td>
-                    <td className="py-3 px-4 text-text-2 font-mono text-[11px]">{m.email}</td>
-                    <td className="py-3 px-4">
-                      {isOwner ? (
-                        <select
-                          aria-label={`Role for ${m.name}`}
-                          value={m.role}
-                          onChange={(e) =>
-                            updateRoleMutation.mutate({ memberId: m.id, newRole: e.target.value })
-                          }
-                          className="h-7 px-2 bg-bg-2 border border-border rounded-md text-xs text-text-1 focus:outline-none"
-                        >
-                          <option value="owner">Owner</option>
-                          <option value="editor">Editor</option>
-                          <option value="viewer">Viewer</option>
-                        </select>
-                      ) : (
-                        <Badge variant="neutral" className="capitalize">{m.role}</Badge>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-text-3 font-mono">{new Date(m.joinedAt).toLocaleDateString()}</td>
-                    {isOwner && (
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setRemoveTarget({ id: m.id, name: m.name })}
-                          className="text-text-3 hover:text-danger p-1.5 rounded hover:bg-bg-2 transition"
-                          title="Remove member"
-                          aria-label={`Remove ${m.name}`}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {/* Split 4 / 8 Profile & Member Access Matrix */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-4 bg-bg-1 border border-border rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-border bg-bg-2/40 flex items-center justify-between">
+            <h2 className="text-xs font-mono font-semibold uppercase tracking-wider text-text-2">
+              Organization Profile
+            </h2>
+            <Badge variant="steel">{organization?.slug}</Badge>
           </div>
-        )}
+          <form onSubmit={handleUpdateOrg} className="p-5 space-y-4">
+            <Input
+              label="Organization Name"
+              value={orgName}
+              onChange={(e) => setOrgName(e.target.value)}
+              disabled={!isOwner}
+              required
+            />
+            {isOwner ? (
+              <Button type="submit" variant="primary" size="sm" loading={updatingOrg}>
+                Save Organization
+              </Button>
+            ) : (
+              <p className="text-[11px] font-mono text-text-3">Owner privileges required to rename workspace.</p>
+            )}
+          </form>
+        </div>
+
+        <div className="lg:col-span-8 bg-bg-1 border border-border rounded-lg overflow-hidden">
+          <div className="px-4 py-3 border-b border-border bg-bg-2/40 flex items-center justify-between">
+            <h2 className="text-xs font-mono font-semibold text-text-2 uppercase tracking-wider">
+              Members & Permissions ({members.length})
+            </h2>
+            <span className="text-[11px] font-mono text-text-3">Min 1 owner enforced atomically</span>
+          </div>
+
+          {isLoading ? (
+            <div className="p-8 text-center text-xs font-mono text-text-3">Loading members...</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-bg-2/70 border-b border-border text-[11px] font-mono text-text-3 uppercase tracking-wider">
+                  <tr>
+                    <th className="py-2.5 px-4 font-medium">Member</th>
+                    <th className="py-2.5 px-4 font-medium">Email</th>
+                    <th className="py-2.5 px-4 font-medium">Role</th>
+                    <th className="py-2.5 px-4 font-medium">Joined</th>
+                    {isOwner && <th className="py-2.5 px-4 font-medium text-right">Remove</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {members.map((m) => (
+                    <tr key={m.id} className="hover:bg-bg-2/35 transition-colors">
+                      <td className="py-3 px-4 font-medium text-text-1">
+                        {m.name} {m.userId === user?.id && <Badge variant="accent" className="ml-1.5">You</Badge>}
+                      </td>
+                      <td className="py-3 px-4 text-text-2 font-mono text-[11px]">{m.email}</td>
+                      <td className="py-3 px-4">
+                        {isOwner ? (
+                          <select
+                            aria-label={`Role for ${m.name}`}
+                            value={m.role}
+                            onChange={(e) =>
+                              updateRoleMutation.mutate({ memberId: m.id, newRole: e.target.value })
+                            }
+                            className="h-7 px-2 bg-bg-2 border border-border rounded text-xs font-mono text-text-1 focus:outline-none focus:border-accent"
+                          >
+                            <option value="owner">Owner</option>
+                            <option value="editor">Editor</option>
+                            <option value="viewer">Viewer</option>
+                          </select>
+                        ) : (
+                          <Badge variant="steel" className="capitalize">{m.role}</Badge>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-text-3 font-mono text-[11px]">
+                        {new Date(m.joinedAt).toLocaleDateString()}
+                      </td>
+                      {isOwner && (
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setRemoveTarget({ id: m.id, name: m.name })}
+                            className="text-text-3 hover:text-danger p-1.5 rounded hover:bg-bg-2 transition"
+                            title="Remove member"
+                            aria-label={`Remove ${m.name}`}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Remove Member Confirmation Modal */}
@@ -194,11 +195,11 @@ export const TeamSettingsPage: React.FC = () => {
         isOpen={Boolean(removeTarget)}
         onClose={() => setRemoveTarget(null)}
         title={`Remove Member '${removeTarget?.name}'`}
-        description="Removes access immediately on next request."
+        description="Access revokes immediately on next API request."
       >
         <div className="space-y-4 text-xs text-text-2">
-          <p>Are you sure you want to remove this member from {organization?.name}?</p>
-          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+          <p>Remove this member from {organization?.name}?</p>
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button variant="ghost" onClick={() => setRemoveTarget(null)}>Cancel</Button>
             <Button
               variant="danger"

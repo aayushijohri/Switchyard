@@ -6,6 +6,10 @@ import { useAuth } from '../lib/authContext.js';
 import { apiRequest } from '../lib/api.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
+import { PageHeader } from '../components/ui/PageHeader.js';
+import { DiffViewer } from '../components/ui/DiffViewer.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
+import { EmptyState } from '../components/ui/EmptyState.js';
 
 export const ApprovalsPage: React.FC = () => {
   const { projectKey = 'my-first-project' } = useParams();
@@ -73,68 +77,59 @@ export const ApprovalsPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 max-w-6xl">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-text-1">Production Approvals</h1>
-          <p className="text-xs text-text-2 mt-0.5">
-            Peer-reviewed change control with separation of duties and atomic revision application.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="flex items-center rounded-md border border-border bg-bg-1 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setStatusFilter('pending')}
-              className={`px-3 py-1 rounded transition ${
-                statusFilter === 'pending' ? 'bg-bg-2 text-text-1 font-medium' : 'text-text-3 hover:text-text-1'
-              }`}
-            >
-              Pending
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusFilter('all')}
-              className={`px-3 py-1 rounded transition ${
-                statusFilter === 'all' ? 'bg-bg-2 text-text-1 font-medium' : 'text-text-3 hover:text-text-1'
-              }`}
-            >
-              All History
-            </button>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Release Safety // Peer Change Review"
+        title="Production Approvals"
+        description="Inspect configuration diffs, enforce separation of duties, and apply version-locked flag updates atomically."
+        actions={
+          <div className="flex items-center gap-2">
+            <div className="flex items-center rounded-md border border-border bg-bg-1 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('pending')}
+                className={`px-3 py-1 rounded transition ${
+                  statusFilter === 'pending' ? 'bg-bg-2 text-text-1 font-medium' : 'text-text-3 hover:text-text-1'
+                }`}
+              >
+                Pending Queue
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className={`px-3 py-1 rounded transition ${
+                  statusFilter === 'all' ? 'bg-bg-2 text-text-1 font-medium' : 'text-text-3 hover:text-text-1'
+                }`}
+              >
+                All History
+              </button>
+            </div>
+            <Link to={`/p/${projectKey}/environments`}>
+              <Button variant="secondary" size="sm">
+                Policies
+              </Button>
+            </Link>
           </div>
-          <Link to={`/p/${projectKey}/environments`}>
-            <Button variant="secondary" size="sm">
-              Environment Policies
-            </Button>
-          </Link>
-        </div>
-      </div>
+        }
+      />
 
       {feedback && (
-        <div
-          className={`p-3 rounded-lg border text-xs flex items-center justify-between ${
-            feedback.type === 'error'
-              ? 'bg-danger/10 border-danger/25 text-danger'
-              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
-          }`}
-        >
-          <span>{feedback.msg}</span>
-          <button onClick={() => setFeedback(null)} className="underline ml-3">Dismiss</button>
-        </div>
+        <NoticeBanner variant={feedback.type === 'error' ? 'danger' : 'success'} onDismiss={() => setFeedback(null)}>
+          {feedback.msg}
+        </NoticeBanner>
       )}
 
       {isLoading ? (
-        <div className="p-10 text-center text-xs text-text-3 bg-bg-1 border border-border rounded-xl">
+        <div className="p-10 text-center text-xs font-mono text-text-3 bg-bg-1 border border-border rounded-lg">
           Loading approval queue...
         </div>
       ) : requests.length === 0 ? (
-        <div className="p-12 text-center bg-bg-1 border border-border rounded-xl space-y-2">
-          <CheckSquare size={24} className="mx-auto text-text-3" />
-          <p className="text-sm text-text-2">No {statusFilter === 'pending' ? 'pending' : ''} approval requests.</p>
-          <p className="text-xs text-text-3">
-            Enable <strong>Require Approval</strong> on an environment to route flag mutations through peer review.
-          </p>
+        <div className="bg-bg-1 border border-border rounded-lg">
+          <EmptyState
+            icon={<CheckSquare size={16} />}
+            title={`No ${statusFilter === 'pending' ? 'pending ' : ''}approval requests`}
+            description="Enable Require Approval on an environment to route flag mutations through peer change control."
+          />
         </div>
       ) : (
         <div className="space-y-4">
@@ -144,9 +139,10 @@ export const ApprovalsPage: React.FC = () => {
             const isPending = req.status === 'pending';
 
             return (
-              <div key={req.id} className="bg-bg-1 border border-border rounded-xl p-5 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border">
-                  <div className="space-y-1">
+              <div key={req.id} className="bg-bg-1 border border-border rounded-lg overflow-hidden">
+                {/* Ticket Header Bar */}
+                <div className="px-5 py-3.5 bg-bg-2/50 border-b border-border flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <Link
                         to={`/p/${projectKey}/flags/${req.flagKey}`}
@@ -154,8 +150,8 @@ export const ApprovalsPage: React.FC = () => {
                       >
                         {req.flagKey}
                       </Link>
-                      <Badge variant="neutral">{req.envKey}</Badge>
-                      <Badge variant={statusVariant(req.status)} className="uppercase">
+                      <Badge variant="steel">{req.envKey}</Badge>
+                      <Badge variant={statusVariant(req.status)} dot className="uppercase">
                         {req.status}
                       </Badge>
                       <span className="text-[11px] font-mono text-text-3">
@@ -164,96 +160,90 @@ export const ApprovalsPage: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-xs text-text-2">{req.comment}</p>
-                    <p className="text-[11px] text-text-3 font-mono">
-                      Requested by {req.requester?.name} ({req.requester?.email}) •{' '}
+                  </div>
+
+                  <div className="text-right text-[11px] text-text-3 font-mono space-y-0.5">
+                    <div>
+                      Requested by <span className="text-text-1">{req.requester?.name}</span> ({req.requester?.email})
+                    </div>
+                    <div>
                       {new Date(req.createdAt).toLocaleString()}
                       {req.reviewer && ` • Reviewed by ${req.reviewer.name}`}
-                    </p>
+                    </div>
                   </div>
                 </div>
 
                 {/* Configuration Diff */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] font-mono">
-                  <div className="p-3 bg-bg-2 border border-border rounded-lg max-h-48 overflow-auto">
-                    <div className="text-text-3 mb-1">
-                      // Current Live State (v{req.currentVersion}) —{' '}
-                      {req.currentEnabled ? 'ENABLED' : 'DISABLED'}
-                    </div>
-                    <pre className="text-text-2">
-                      {JSON.stringify({ enabled: req.currentEnabled, config: req.currentConfig }, null, 2)}
-                    </pre>
-                  </div>
-                  <div className="p-3 bg-bg-2 border border-accent/30 rounded-lg max-h-48 overflow-auto">
-                    <div className="text-accent mb-1">
-                      // Proposed Change — {req.proposedEnabled ? 'ENABLED' : 'DISABLED'}
-                    </div>
-                    <pre className="text-text-1">
-                      {JSON.stringify({ enabled: req.proposedEnabled, config: req.proposedConfig }, null, 2)}
-                    </pre>
-                  </div>
-                </div>
+                <div className="p-5 space-y-4">
+                  <DiffViewer
+                    leftLabel={`// Current Live State (v${req.currentVersion}) — ${req.currentEnabled ? 'ENABLED' : 'DISABLED'}`}
+                    leftState={{ enabled: req.currentEnabled, config: req.currentConfig }}
+                    rightLabel={`// Proposed Change — ${req.proposedEnabled ? 'ENABLED' : 'DISABLED'}`}
+                    rightState={{ enabled: req.proposedEnabled, config: req.proposedConfig }}
+                  />
 
-                {/* Actions for Pending Requests */}
-                {isPending && (
-                  <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <input
-                      type="text"
-                      value={reviewComments[req.id] || ''}
-                      onChange={(e) => setReviewComments({ ...reviewComments, [req.id]: e.target.value })}
-                      placeholder="Optional review note..."
-                      className="flex-1 h-8 px-3 bg-bg-2 border border-border rounded-md text-xs text-text-1"
-                    />
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {selfBlocked && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-warning mr-1">
-                          <ShieldCheck size={13} /> Separation of duties: another member must approve
-                        </span>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => actionMutation.mutate({ id: req.id, action: 'cancel' })}
-                        className="gap-1"
-                      >
-                        <Ban size={12} /> Cancel
-                      </Button>
-                      <Button
-                        variant="danger"
-                        size="sm"
-                        onClick={() =>
-                          actionMutation.mutate({
-                            id: req.id,
-                            action: 'reject',
-                            comment: reviewComments[req.id],
-                          })
-                        }
-                        className="gap-1"
-                      >
-                        <X size={12} /> Reject
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={selfBlocked}
-                        onClick={() =>
-                          actionMutation.mutate({
-                            id: req.id,
-                            action: 'approve',
-                            comment: reviewComments[req.id],
-                          })
-                        }
-                        className="gap-1"
-                      >
-                        <Check size={12} /> Approve & Apply
-                      </Button>
+                  {isPending && (
+                    <div className="pt-3 border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <input
+                        type="text"
+                        value={reviewComments[req.id] || ''}
+                        onChange={(e) => setReviewComments({ ...reviewComments, [req.id]: e.target.value })}
+                        placeholder="Optional review note..."
+                        className="flex-1 h-8 px-3 bg-bg-2 border border-border rounded-md text-xs text-text-1 focus:outline-none focus:border-accent"
+                      />
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {selfBlocked && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-warning mr-1">
+                            <ShieldCheck size={13} /> Separation of duties enforced
+                          </span>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => actionMutation.mutate({ id: req.id, action: 'cancel' })}
+                          className="gap-1"
+                        >
+                          <Ban size={12} /> Cancel
+                        </Button>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() =>
+                            actionMutation.mutate({
+                              id: req.id,
+                              action: 'reject',
+                              comment: reviewComments[req.id],
+                            })
+                          }
+                          className="gap-1"
+                        >
+                          <X size={12} /> Reject
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={selfBlocked}
+                          onClick={() =>
+                            actionMutation.mutate({
+                              id: req.id,
+                              action: 'approve',
+                              comment: reviewComments[req.id],
+                            })
+                          }
+                          className="gap-1"
+                        >
+                          <Check size={12} /> Approve & Apply
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             );
           })}
+
           {hasNextPage && (
-            <div className="flex justify-center pt-2">
+            <div className="flex justify-center pt-1">
               <Button variant="secondary" size="sm" onClick={() => fetchNextPage()} loading={isFetchingNextPage}>
                 Load More Requests
               </Button>

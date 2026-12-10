@@ -1,11 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, Tag, Copy, Check, AlertTriangle, Archive, RotateCcw, Lock } from 'lucide-react';
+import { Plus, Search, Tag, Copy, Check, Archive, RotateCcw, Lock, Flag } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
+import { PageHeader } from '../components/ui/PageHeader.js';
+import { NoticeBanner } from '../components/ui/NoticeBanner.js';
+import { EmptyState } from '../components/ui/EmptyState.js';
+import { SwitchToggle } from '../components/ui/SwitchToggle.js';
 import { CreateFlagModal } from './CreateFlagModal.js';
 
 export const FlagsListPage: React.FC = () => {
@@ -20,12 +24,10 @@ export const FlagsListPage: React.FC = () => {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
 
-  // Pagination items accumulation
   const [extraFlags, setExtraFlags] = useState<any[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // Production / Approval toggle dialog state
   const [pendingToggle, setPendingToggle] = useState<{
     flagKey: string;
     envKey: string;
@@ -195,184 +197,198 @@ export const FlagsListPage: React.FC = () => {
   const flags = [...(data?.items || []), ...extraFlags];
 
   return (
-    <div className="space-y-6 max-w-6xl">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-text-1">Feature Flags</h1>
-          <p className="text-xs text-text-2 mt-0.5">
-            Configure targeting rules, deterministic percentage rollouts, and environment kill switches.
-          </p>
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow="Control Plane // Feature Flags"
+        title="Feature Flags"
+        description="Manage typed switches, ordered targeting rules, deterministic percentage rollouts, and environment kill switches."
+        actions={
+          <Button variant="primary" size="md" onClick={() => setIsCreateOpen(true)} className="gap-1.5">
+            <Plus size={14} />
+            <span>Create Flag</span>
+          </Button>
+        }
+      >
+        {/* Integrated Filter & Kind Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search size={14} className="absolute left-2.5 top-2 text-text-3" />
+            <input
+              type="text"
+              placeholder="Filter flags by key or name..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full h-8 pl-8 pr-3 bg-bg-1 border border-border rounded-md text-xs text-text-1 placeholder:text-text-3 focus:outline-none focus:border-accent"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by flag kind"
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value)}
+              className="h-8 px-2.5 bg-bg-1 border border-border rounded-md text-xs font-mono text-text-1 focus:outline-none focus:border-accent"
+            >
+              <option value="">All Kinds</option>
+              <option value="boolean">Boolean</option>
+              <option value="string">String</option>
+              <option value="number">Number</option>
+              <option value="json">JSON</option>
+            </select>
+
+            <div className="flex items-center rounded-md border border-border bg-bg-1 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setShowArchived(false)}
+                className={`px-2.5 py-1 rounded transition ${
+                  !showArchived ? 'bg-bg-2 text-text-1 font-medium' : 'text-text-3 hover:text-text-1'
+                }`}
+              >
+                Active
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowArchived(true)}
+                className={`px-2.5 py-1 rounded transition ${
+                  showArchived ? 'bg-bg-2 text-text-1 font-medium' : 'text-text-3 hover:text-text-1'
+                }`}
+              >
+                Archived
+              </button>
+            </div>
+          </div>
         </div>
-        <Button variant="primary" size="md" onClick={() => setIsCreateOpen(true)} className="gap-1.5 self-start">
-          <Plus size={14} />
-          <span>Create Flag</span>
-        </Button>
-      </div>
+      </PageHeader>
 
       {bannerError && (
-        <div className="p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-xs flex items-center justify-between">
-          <span>{bannerError}</span>
-          <button onClick={() => setBannerError(null)} className="underline ml-3">Dismiss</button>
-        </div>
+        <NoticeBanner variant="danger" onDismiss={() => setBannerError(null)}>
+          {bannerError}
+        </NoticeBanner>
       )}
       {bannerSuccess && (
-        <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs flex items-center justify-between">
-          <span>{bannerSuccess}</span>
-          <button onClick={() => setBannerSuccess(null)} className="underline ml-3">Dismiss</button>
-        </div>
+        <NoticeBanner variant="success" onDismiss={() => setBannerSuccess(null)}>
+          {bannerSuccess}
+        </NoticeBanner>
       )}
 
-      {/* Filter Toolbar */}
-      <div className="flex flex-wrap items-center gap-2.5 bg-bg-1 border border-border p-2.5 rounded-lg">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search size={14} className="absolute left-2.5 top-2 text-text-3" />
-          <input
-            type="text"
-            placeholder="Search by flag name or key..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full h-8 pl-8 pr-3 bg-bg-2 border border-border rounded-md text-xs text-text-1 placeholder:text-text-3 focus:outline-none focus:border-accent"
-          />
-        </div>
-
-        <select
-          aria-label="Filter by flag kind"
-          value={kindFilter}
-          onChange={(e) => setKindFilter(e.target.value)}
-          className="h-8 px-2.5 bg-bg-2 border border-border rounded-md text-xs text-text-1 focus:outline-none focus:border-accent"
-        >
-          <option value="">All Kinds</option>
-          <option value="boolean">Boolean</option>
-          <option value="string">String</option>
-          <option value="number">Number</option>
-          <option value="json">JSON</option>
-        </select>
-
-        <div className="flex items-center rounded-md border border-border bg-bg-2 p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setShowArchived(false)}
-            className={`px-2.5 py-1 rounded transition ${!showArchived ? 'bg-bg-1 text-text-1 font-medium shadow-xs' : 'text-text-3 hover:text-text-1'}`}
-          >
-            Active
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowArchived(true)}
-            className={`px-2.5 py-1 rounded transition ${showArchived ? 'bg-bg-1 text-text-1 font-medium shadow-xs' : 'text-text-3 hover:text-text-1'}`}
-          >
-            Archived
-          </button>
-        </div>
-      </div>
-
-      {/* Flags Table */}
-      <div className="bg-bg-1 border border-border rounded-xl overflow-hidden shadow-sm">
+      {/* Release Matrix Table */}
+      <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
-          <div className="p-10 text-center text-xs text-text-3">Loading feature flags...</div>
+          <div className="p-10 text-center text-xs font-mono text-text-3">Loading feature flags...</div>
         ) : error ? (
           <div className="p-8 text-center text-xs text-danger">Failed to load feature flags.</div>
         ) : flags.length === 0 ? (
-          <div className="p-12 text-center space-y-3">
-            <p className="text-sm text-text-2">
-              {showArchived ? 'No archived flags in this project.' : 'No feature flags match your current filter.'}
-            </p>
-            {!showArchived && (
-              <Button variant="primary" size="sm" onClick={() => setIsCreateOpen(true)}>
-                Create Your First Flag
-              </Button>
-            )}
-          </div>
+          <EmptyState
+            icon={<Flag size={16} />}
+            title={showArchived ? 'No archived flags' : 'No feature flags match your filter'}
+            description={
+              showArchived
+                ? 'Archived flags are safely preserved here and can be restored anytime.'
+                : 'Create a flag to begin controlling runtime behavior across environments.'
+            }
+            action={
+              !showArchived ? (
+                <Button variant="primary" size="sm" onClick={() => setIsCreateOpen(true)}>
+                  Create Your First Flag
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-border bg-bg-2/60 text-text-2 font-medium">
-                  <th className="py-2.5 px-4">Flag</th>
-                  <th className="py-2.5 px-3">Kind</th>
-                  <th className="py-2.5 px-3">Tags</th>
-                  <th className="py-2.5 px-3 text-center">Development</th>
-                  <th className="py-2.5 px-3 text-center">Staging</th>
-                  <th className="py-2.5 px-3 text-center">
-                    <span className="inline-flex items-center gap-1">
+                <tr className="border-b border-border bg-bg-2/70 text-[11px] font-mono text-text-3 uppercase tracking-wider">
+                  <th className="py-2.5 px-4 font-medium">Flag & Identity</th>
+                  <th className="py-2.5 px-3 font-medium">Kind</th>
+                  <th className="py-2.5 px-3 font-medium text-center border-l border-border/60">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-steel" /> Dev
+                    </span>
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-center border-l border-border/60">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-warning" /> Staging
+                    </span>
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-center border-l border-border/60 bg-accent/5 text-accent">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-accent" />
                       Production
                       {envsByKey.get('production')?.requireApproval && (
-                        <span title="Approval required" className="inline-flex">
+                        <span title="Approval required">
                           <Lock size={11} className="text-warning" />
                         </span>
                       )}
                     </span>
                   </th>
-                  <th className="py-2.5 px-4 text-right">Actions</th>
+                  <th className="py-2.5 px-4 font-medium text-right border-l border-border/60">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {flags.map((flag) => (
-                  <tr key={flag.id} className="hover:bg-bg-2/40 transition-colors">
-                    <td className="py-3 px-4">
-                      <Link
-                        to={`/p/${projectKey}/flags/${flag.key}`}
-                        className="font-medium text-text-1 hover:text-accent transition-colors block"
-                      >
-                        {flag.name}
-                      </Link>
-                      <div className="flex items-center gap-1.5 mt-0.5 text-text-3 font-mono text-[11px]">
-                        <span>{flag.key}</span>
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard(flag.key)}
-                          className="hover:text-text-1 p-0.5 rounded transition"
-                          title="Copy flag key"
-                          aria-label={`Copy key ${flag.key}`}
-                        >
-                          {copiedKey === flag.key ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
-                        </button>
+                  <tr key={flag.id} className="hover:bg-bg-2/35 transition-colors">
+                    <td className="py-3 px-4 min-w-[240px]">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <Link
+                            to={`/p/${projectKey}/flags/${flag.key}`}
+                            className="font-semibold text-text-1 hover:text-accent transition-colors block truncate"
+                          >
+                            {flag.name}
+                          </Link>
+                          <div className="flex items-center gap-1.5 mt-0.5 text-text-3 font-mono text-[11px]">
+                            <span>{flag.key}</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(flag.key)}
+                              className="hover:text-text-1 p-0.5 rounded transition"
+                              title="Copy flag key"
+                              aria-label={`Copy key ${flag.key}`}
+                            >
+                              {copiedKey === flag.key ? <Check size={11} className="text-success" /> : <Copy size={11} />}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1 justify-end max-w-[140px]">
+                          {(flag.tags || []).slice(0, 2).map((t: string) => (
+                            <span
+                              key={t}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-bg-2 text-text-3 border border-border"
+                            >
+                              <Tag size={8} />
+                              {t}
+                            </span>
+                          ))}
+                        </div>
                       </div>
                     </td>
 
                     <td className="py-3 px-3">
-                      <Badge variant="neutral" className="capitalize">
+                      <Badge variant="steel" className="capitalize">
                         {flag.kind}
                       </Badge>
                     </td>
 
-                    <td className="py-3 px-3">
-                      <div className="flex flex-wrap gap-1">
-                        {(flag.tags || []).slice(0, 3).map((t: string) => (
-                          <span
-                            key={t}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-bg-2 text-text-3 border border-border"
-                          >
-                            <Tag size={9} />
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-
                     {(['development', 'staging', 'production'] as const).map((env) => {
                       const envConfig = flag.environments?.[env] || { enabled: false, version: 1, summary: 'Off' };
-                      const isEnabled = envConfig.enabled;
+                      const isEnabled = Boolean(envConfig.enabled);
                       return (
-                        <td key={env} className="py-3 px-3 text-center">
+                        <td
+                          key={env}
+                          className={`py-3 px-3 text-center border-l border-border/50 ${
+                            env === 'production' ? 'bg-accent/[0.02]' : ''
+                          }`}
+                        >
                           <div className="inline-flex flex-col items-center gap-1">
-                            <button
-                              type="button"
+                            <SwitchToggle
+                              checked={isEnabled}
                               disabled={showArchived}
-                              aria-label={`Toggle ${flag.key} in ${env}`}
-                              onClick={() => handleToggleClick(flag.key, env, isEnabled, envConfig.version)}
-                              className={`relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 ${
-                                isEnabled ? (env === 'production' ? 'bg-danger' : 'bg-success') : 'bg-bg-3 border border-border-strong'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
-                                  isEnabled ? 'translate-x-4' : 'translate-x-0'
-                                }`}
-                              />
-                            </button>
-                            <span className="text-[10px] text-text-3 truncate max-w-[90px] font-mono">
+                              tone={env === 'production' ? 'production' : 'standard'}
+                              ariaLabel={`Toggle ${flag.key} in ${env}`}
+                              onChange={() => handleToggleClick(flag.key, env, isEnabled, envConfig.version)}
+                            />
+                            <span className="text-[10px] text-text-3 truncate max-w-[100px] font-mono">
                               {envConfig.summary}
                             </span>
                           </div>
@@ -380,10 +396,10 @@ export const FlagsListPage: React.FC = () => {
                       );
                     })}
 
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4 text-right border-l border-border/50">
                       <div className="inline-flex items-center gap-1">
                         <Link to={`/p/${projectKey}/flags/${flag.key}`}>
-                          <Button variant="ghost" size="sm">Configure</Button>
+                          <Button variant="secondary" size="sm">Configure</Button>
                         </Link>
                         <button
                           type="button"
@@ -432,18 +448,15 @@ export const FlagsListPage: React.FC = () => {
         description={
           pendingToggle?.requiresApproval
             ? `${pendingToggle.envKey} requires peer approval before changes take effect.`
-            : 'Changing live flag state impacts active SDK evaluations immediately on next poll.'
+            : 'Changing live flag state impacts connected SDK snapshots on the next refresh cycle.'
         }
       >
         <form onSubmit={confirmToggle} className="space-y-4">
-          <div className="p-3 rounded-lg bg-warning/10 border border-warning/25 text-warning text-xs flex items-start gap-2.5">
-            <AlertTriangle size={15} className="mt-0.5 flex-shrink-0" />
-            <div>
-              <strong>{pendingToggle?.flagKey}</strong> will be set to{' '}
-              <span className="font-mono font-semibold">{pendingToggle?.nextEnabled ? 'ON' : 'OFF'}</span> in{' '}
-              <span className="font-mono">{pendingToggle?.envKey}</span>.
-            </div>
-          </div>
+          <NoticeBanner variant="warning">
+            <span className="font-mono font-semibold">{pendingToggle?.flagKey}</span> will be set to{' '}
+            <strong className="font-mono">{pendingToggle?.nextEnabled ? 'ON' : 'OFF'}</strong> in{' '}
+            <span className="font-mono">{pendingToggle?.envKey}</span>.
+          </NoticeBanner>
 
           <div>
             <label className="block text-xs font-medium text-text-2 mb-1">
@@ -459,7 +472,7 @@ export const FlagsListPage: React.FC = () => {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-border">
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
             <Button type="button" variant="ghost" onClick={() => setPendingToggle(null)}>
               Cancel
             </Button>
