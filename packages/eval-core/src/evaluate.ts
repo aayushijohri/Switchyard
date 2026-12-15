@@ -1,4 +1,4 @@
-import { bucket } from './bucket.js';
+import { uniformVariantScore } from './bucket.js';
 import { getAttributeValue, matchClause } from './clauses.js';
 import {
   Clause,
@@ -116,25 +116,44 @@ export function evaluateSegment(segment: SegmentDefinition, context: EvaluationC
 }
 
 /**
- * Resolves a rollout action using deterministic bucketing
+ * Resolves a multi-variant rollout deterministically using Weighted Rendezvous (HRW) Hashing.
+ * For each positive-weight variant v, computes exponential-race score:
+ *   score(v) = -ln(uniformVariantScore(salt, bucketKey, v.variant)) / v.weight
+ * and picks the variant with minimum score.
+ *
+ * Properties:
+ * 1. Exact target distribution proportional to variant weights (w_v / 10000).
+ * 2. Strict 2-variant monotonicity (raising weight keeps 100% of previously included keys).
+ * 3. Order-independent and minimal multi-variant churn: increasing one variant never triggers
+ *    cascading cumulative-interval shifts displacing unrelated variants.
  */
 export function resolveRollout(
   variations: RolloutVariation[],
   salt: string,
   bucketKey: string
 ): string {
-  const userBucket = bucket(salt, bucketKey); // 0..9999
-  let cumulativeWeight = 0;
+  const positive = variations.filter((v) => v.weight > 0);
+  if (positive.length === 0) {
+    const last = variations[variations.length - 1];
+    return last ? last.variant : '';
+  }
+  if (positive.length === 1) {
+    return positive[0]!.variant;
+  }
 
-  for (const variation of variations) {
-    cumulativeWeight += variation.weight;
-    if (userBucket < cumulativeWeight) {
-      return variation.variant;
+  let bestVariant = positive[0]!.variant;
+  let bestScore = Infinity;
+
+  for (const variation of positive) {
+    const u = uniformVariantScore(salt, bucketKey, variation.variant);
+    const score = -Math.log(u) / variation.weight;
+    if (score < bestScore || (score === bestScore && variation.variant < bestVariant)) {
+      bestScore = score;
+      bestVariant = variation.variant;
     }
   }
 
-  const last = variations[variations.length - 1];
-  return last ? last.variant : '';
+  return bestVariant;
 }
 
 function resolveVariantOutput(

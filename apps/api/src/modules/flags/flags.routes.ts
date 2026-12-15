@@ -70,6 +70,7 @@ const UpdateFlagSchema = z.object({
   description: z.string().max(500).optional(),
   tags: z.array(z.string()).optional(),
   archived: z.boolean().optional(),
+  clientVisible: z.boolean().optional(),
   variants: z.array(FlagVariantSchema).optional(),
 });
 
@@ -228,7 +229,7 @@ flagsRouter.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { projectKey, flagKey, envKey } = req.params;
-      const { context } = z.object({ context: z.record(z.unknown()) }).parse(req.body);
+      const { context } = z.object({ context: z.record(z.string(), z.unknown()) }).parse(req.body);
       const result = await flagsService.testContext(req.orgId!, projectKey!, flagKey!, envKey!, context);
       res.json(result);
     } catch (err) {

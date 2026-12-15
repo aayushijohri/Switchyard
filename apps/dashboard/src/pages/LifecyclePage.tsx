@@ -1,25 +1,28 @@
 import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArchiveRestore, Archive, RotateCcw } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { StatStrip } from '../components/ui/StatStrip.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const LifecyclePage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const queryClient = useQueryClient();
 
   const [staleDays, setStaleDays] = useState(30);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['lifecycle', projectKey, staleDays],
+    enabled: Boolean(projectKey),
     queryFn: () =>
       apiRequest<{ staleDays: number; items: any[] }>(
         `/api/projects/${projectKey}/flags/lifecycle?staleDays=${staleDays}`
@@ -109,6 +112,10 @@ export const LifecyclePage: React.FC = () => {
       <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
           <div className="p-10 text-center text-xs font-mono text-text-3">Analyzing flag lifecycle telemetry...</div>
+        ) : isError ? (
+          <div className="p-4">
+            <QueryErrorState title="Failed to load lifecycle telemetry" error={error} onRetry={() => refetch()} />
+          </div>
         ) : items.length === 0 ? (
           <EmptyState
             icon={<ArchiveRestore size={16} />}

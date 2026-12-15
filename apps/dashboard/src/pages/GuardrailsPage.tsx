@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ShieldAlert,
@@ -12,6 +12,7 @@ import {
   Activity,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
@@ -20,9 +21,10 @@ import { PageHeader } from '../components/ui/PageHeader.js';
 import { StatStrip } from '../components/ui/StatStrip.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const GuardrailsPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const queryClient = useQueryClient();
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -38,8 +40,9 @@ export const GuardrailsPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState('');
   const [evalBanner, setEvalBanner] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['guardrails', projectKey],
+    enabled: Boolean(projectKey),
     queryFn: () => apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/guardrails`),
   });
 
@@ -223,6 +226,10 @@ export const GuardrailsPage: React.FC = () => {
       <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
           <div className="p-10 text-center text-xs font-mono text-text-3">Loading rollout guardrails...</div>
+        ) : isError ? (
+          <div className="p-4">
+            <QueryErrorState title="Failed to load rollout guardrails" error={error} onRetry={() => refetch()} />
+          </div>
         ) : guardrails.length === 0 ? (
           <EmptyState
             icon={<ShieldAlert size={16} />}

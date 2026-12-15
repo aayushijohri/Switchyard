@@ -3,6 +3,7 @@ import { prisma } from '../../lib/db.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/errors.js';
 import { parseLimitParam, parseUuidCursor } from '../../lib/pagination.js';
 import { auditService } from '../audit/audit.service.js';
+import { assertSegmentMutationAuthorizedInTx } from '../approvals/approvalPolicy.js';
 import { invalidateSnapshotCache } from '../sdk/snapshotCache.js';
 import { FlagEnvironmentConfigInput, SegmentInput, SegmentInputSchema } from '@switchyard/eval-core';
 
@@ -288,6 +289,20 @@ export class SegmentsService {
       const fresh = await tx.segment.findUniqueOrThrow({ where: { id: existing.id } });
       if (fresh.version !== input.expectedVersion) {
         throw new ConflictError('Segment was modified concurrently', 'VERSION_CONFLICT', fresh.version, fresh);
+      }
+
+      const affectsEvaluation =
+        input.includedKeys !== undefined ||
+        input.excludedKeys !== undefined ||
+        input.rules !== undefined ||
+        input.archived !== undefined;
+      if (affectsEvaluation) {
+        await assertSegmentMutationAuthorizedInTx(tx, {
+          orgId,
+          projectId: project.id,
+          segmentKey,
+          actorId,
+        });
       }
 
       if (input.archived === true) {

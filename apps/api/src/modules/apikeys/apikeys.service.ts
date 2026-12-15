@@ -1,7 +1,10 @@
 import { randomBytes, createHash } from 'node:crypto';
 import { prisma } from '../../lib/db.js';
-import { NotFoundError, UnauthenticatedError } from '../../lib/errors.js';
+import { AppError, DatabaseUnavailableError, NotFoundError, UnauthenticatedError } from '../../lib/errors.js';
+import { parseLimitParam, parseUuidCursor } from '../../lib/pagination.js';
 import { auditService } from '../audit/audit.service.js';
+import { assertApiKeyMutationAuthorizedInTx } from '../approvals/approvalPolicy.js';
+import { getMaxStaleOutageMs } from '../sdk/snapshotCache.js';
 
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
@@ -33,12 +36,15 @@ export interface CachedApiKey {
   revokedAt: Date | null;
   lastUsedAt: Date | null;
   cachedAt: number;
+  fromStaleCache?: boolean;
 }
 
 /**
  * Bounded API key authentication cache.
- * Cross-instance revocation propagation guarantee: <= 5,000 ms (5s cache TTL) across API instances,
- * and immediate (0ms) within the instance handling the revoke request.
+ * - Normal healthy cross-instance revocation propagation guarantee: <= 5,000 ms (5s TTL),
+ *   and immediate (0ms) within the instance handling the revoke request.
+ * - Bounded PostgreSQL-outage stale fallback: serves verified non-revoked keys up to
+ *   `getMaxStaleOutageMs()` (default 10m) ONLY when DB queries fail transiently, then fails closed.
  */
 export const API_KEY_CACHE_TTL_MS = 5000;
 const MAX_KEY_CACHE_SIZE = 5000;
@@ -54,15 +60,21 @@ export function setApiKeyCacheTtlForTest(ttlMs: number | null): void {
 }
 
 const keyCache = new Map<string, CachedApiKey>();
+const staleAuthCache = new Map<string, CachedApiKey>();
 const lastUsedThrottle = new Map<string, number>();
 
 export function clearApiKeyCaches(): void {
   keyCache.clear();
+  staleAuthCache.clear();
   lastUsedThrottle.clear();
 }
 
-export function getApiKeyCacheSizes(): { keyCacheSize: number; throttleSize: number } {
-  return { keyCacheSize: keyCache.size, throttleSize: lastUsedThrottle.size };
+export function getApiKeyCacheSizes(): { keyCacheSize: number; staleAuthCacheSize: number; throttleSize: number } {
+  return {
+    keyCacheSize: keyCache.size,
+    staleAuthCacheSize: staleAuthCache.size,
+    throttleSize: lastUsedThrottle.size,
+  };
 }
 
 function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
@@ -93,7 +105,12 @@ setInterval(() => {
 }, 60 * 1000).unref();
 
 export class ApiKeysService {
-  public async listKeys(orgId: string, projectKey: string, envKey: string) {
+  public async listKeys(
+    orgId: string,
+    projectKey: string,
+    envKey: string,
+    options?: { cursor?: string; limit?: unknown }
+  ) {
     const env = await prisma.environment.findFirst({
       where: {
         key: envKey,
@@ -105,14 +122,23 @@ export class ApiKeysService {
       throw new NotFoundError(`Environment '${envKey}' not found`);
     }
 
+    const limit = parseLimitParam(options?.limit, 50, 100);
+    const cursorId = parseUuidCursor(options?.cursor);
+
     const keys = await prisma.apiKey.findMany({
       where: { environmentId: env.id },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      ...(cursorId && { cursor: { id: cursorId }, skip: 1 }),
       include: { creator: { select: { name: true, email: true } } },
     });
 
+    const hasMore = keys.length > limit;
+    const sliced = hasMore ? keys.slice(0, limit) : keys;
+    const nextCursor = hasMore && sliced.length > 0 ? sliced[sliced.length - 1]!.id : null;
+
     return {
-      items: keys.map((k) => ({
+      items: sliced.map((k) => ({
         id: k.id,
         name: k.name,
         type: k.type,
@@ -122,6 +148,7 @@ export class ApiKeysService {
         createdAt: k.createdAt.toISOString(),
         createdBy: k.creator.name,
       })),
+      nextCursor,
     };
   }
 
@@ -148,6 +175,12 @@ export class ApiKeysService {
     const { fullKey, prefix, keyHash } = generateApiKey(input.type);
 
     const record = await prisma.$transaction(async (tx) => {
+      await assertApiKeyMutationAuthorizedInTx(tx, {
+        orgId,
+        environmentId: env.id,
+        actorId,
+      });
+
       const apiKey = await tx.apiKey.create({
         data: {
           environmentId: env.id,
@@ -207,10 +240,13 @@ export class ApiKeysService {
       throw new NotFoundError('API key not found');
     }
 
-    // Evict from in-memory cache immediately
-    keyCache.delete(key.keyHash);
-
     const updated = await prisma.$transaction(async (tx) => {
+      await assertApiKeyMutationAuthorizedInTx(tx, {
+        orgId,
+        environmentId: key.environmentId,
+        actorId,
+      });
+
       const res = await tx.apiKey.update({
         where: { id: keyId },
         data: { revokedAt: new Date() },
@@ -232,6 +268,10 @@ export class ApiKeysService {
       return res;
     });
 
+    // Evict from both in-memory caches immediately after authorized commit
+    keyCache.delete(key.keyHash);
+    staleAuthCache.delete(key.keyHash);
+
     return {
       id: updated.id,
       revokedAt: updated.revokedAt?.toISOString(),
@@ -239,7 +279,9 @@ export class ApiKeysService {
   }
 
   /**
-   * Authenticates SDK request from Bearer raw key
+   * Authenticates SDK request from Bearer raw key.
+   * Uses short 5s fresh TTL when DB is healthy, plus bounded stale outage cache when PostgreSQL
+   * fails transiently, refusing stale auth after `getMaxStaleOutageMs()`.
    */
   public async authenticateSdkKey(rawKey: string): Promise<CachedApiKey> {
     if (!rawKey) {
@@ -259,42 +301,61 @@ export class ApiKeysService {
       return cached;
     }
 
-    const keyRecord = await prisma.apiKey.findUnique({
-      where: { keyHash },
-      include: {
-        environment: {
-          include: { project: true },
+    try {
+      const keyRecord = await prisma.apiKey.findUnique({
+        where: { keyHash },
+        include: {
+          environment: {
+            include: { project: true },
+          },
         },
-      },
-    });
+      });
 
-    if (!keyRecord || keyRecord.environment.project.archivedAt !== null) {
-      keyCache.delete(keyHash);
-      throw new UnauthenticatedError('Invalid API key');
+      if (!keyRecord || keyRecord.environment.project.archivedAt !== null) {
+        keyCache.delete(keyHash);
+        staleAuthCache.delete(keyHash);
+        throw new UnauthenticatedError('Invalid API key');
+      }
+
+      if (keyRecord.revokedAt !== null) {
+        keyCache.delete(keyHash);
+        staleAuthCache.delete(keyHash);
+        throw new UnauthenticatedError('API key has been revoked');
+      }
+
+      const cachedEntry: CachedApiKey = {
+        id: keyRecord.id,
+        environmentId: keyRecord.environmentId,
+        projectId: keyRecord.environment.projectId,
+        orgId: keyRecord.environment.project.orgId,
+        type: keyRecord.type as 'server' | 'client',
+        revokedAt: keyRecord.revokedAt,
+        lastUsedAt: keyRecord.lastUsedAt,
+        cachedAt: now,
+      };
+
+      if (ttlMs > 0) {
+        setBoundedMap(keyCache, keyHash, cachedEntry, MAX_KEY_CACHE_SIZE);
+      }
+      setBoundedMap(staleAuthCache, keyHash, cachedEntry, MAX_KEY_CACHE_SIZE);
+      this.throttleLastUsedUpdate(keyRecord.id);
+
+      return cachedEntry;
+    } catch (err) {
+      if (err instanceof AppError) {
+        throw err;
+      }
+
+      const staleEntry = staleAuthCache.get(keyHash);
+      if (staleEntry && staleEntry.revokedAt === null && now - staleEntry.cachedAt <= getMaxStaleOutageMs()) {
+        return { ...staleEntry, fromStaleCache: true };
+      }
+
+      if (staleEntry) {
+        staleAuthCache.delete(keyHash);
+      }
+      throw new DatabaseUnavailableError();
     }
-
-    if (keyRecord.revokedAt !== null) {
-      keyCache.delete(keyHash);
-      throw new UnauthenticatedError('API key has been revoked');
-    }
-
-    const cachedEntry: CachedApiKey = {
-      id: keyRecord.id,
-      environmentId: keyRecord.environmentId,
-      projectId: keyRecord.environment.projectId,
-      orgId: keyRecord.environment.project.orgId,
-      type: keyRecord.type as 'server' | 'client',
-      revokedAt: keyRecord.revokedAt,
-      lastUsedAt: keyRecord.lastUsedAt,
-      cachedAt: now,
-    };
-
-    if (ttlMs > 0) {
-      setBoundedMap(keyCache, keyHash, cachedEntry, MAX_KEY_CACHE_SIZE);
-    }
-    this.throttleLastUsedUpdate(keyRecord.id);
-
-    return cachedEntry;
   }
 
   private throttleLastUsedUpdate(keyId: string): void {

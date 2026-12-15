@@ -2,10 +2,13 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from './lib/authContext.js';
+import { useProjectsList } from './lib/useProjectContext.js';
 import { AppShell } from './components/layout/AppShell.js';
+import { QueryErrorState } from './components/ui/QueryState.js';
 import { LandingPage } from './pages/Landing.js';
 import { LoginPage } from './pages/Login.js';
 import { SignupPage } from './pages/Signup.js';
+import { AcceptInvitePage } from './pages/AcceptInvitePage.js';
 import { OverviewPage } from './pages/OverviewPage.js';
 import { FlagsListPage } from './pages/FlagsList.js';
 import { FlagDetailPage } from './pages/FlagDetail.js';
@@ -28,6 +31,34 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+const DefaultProjectRedirect: React.FC = () => {
+  const { data, isLoading, isError, error, refetch } = useProjectsList();
+  const firstProject = data?.items?.[0];
+
+  if (isLoading) {
+    return (
+      <div className="p-12 text-center text-xs font-mono text-text-3">
+        Resolving active project...
+      </div>
+    );
+  }
+  if (isError) {
+    return (
+      <div className="max-w-xl mx-auto mt-12">
+        <QueryErrorState title="Failed to load workspace projects" error={error} onRetry={() => refetch()} />
+      </div>
+    );
+  }
+  if (!firstProject) {
+    return (
+      <div className="p-12 text-center text-xs text-text-2">
+        No projects exist in this organization yet. Use the project switcher on the left to create one.
+      </div>
+    );
+  }
+  return <Navigate to={`/p/${firstProject.key}/overview`} replace />;
+};
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated, isLoading } = useAuth();
@@ -57,6 +88,7 @@ export const App: React.FC = () => {
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/signup" element={<SignupPage />} />
+            <Route path="/accept-invite" element={<AcceptInvitePage />} />
 
             {/* Authenticated Control Plane Shell */}
             <Route
@@ -66,6 +98,7 @@ export const App: React.FC = () => {
                 </ProtectedRoute>
               }
             >
+              <Route path="/app" element={<DefaultProjectRedirect />} />
               <Route path="/p/:projectKey/overview" element={<OverviewPage />} />
               <Route path="/p/:projectKey/flags" element={<FlagsListPage />} />
               <Route path="/p/:projectKey/flags/:flagKey" element={<FlagDetailPage />} />

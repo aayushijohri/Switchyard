@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   canonicalContextKey,
   EvaluatedFlagEntry,
@@ -40,8 +40,23 @@ export const SwitchyardProvider: React.FC<SwitchyardProviderProps> = ({
   requestTimeoutMs = 5000,
   children,
 }) => {
+  const latestOptionsRef = useRef({
+    clientKey,
+    baseUrl,
+    context,
+    pollIntervalMs,
+    requestTimeoutMs,
+  });
+  latestOptionsRef.current = {
+    clientKey,
+    baseUrl,
+    context,
+    pollIntervalMs,
+    requestTimeoutMs,
+  };
+
   const sessionRef = useRef<SwitchyardBrowserSession | null>(null);
-  if (!sessionRef.current) {
+  if (!sessionRef.current || sessionRef.current.isDestroyed()) {
     sessionRef.current = new SwitchyardBrowserSession({
       clientKey,
       baseUrl,
@@ -54,23 +69,33 @@ export const SwitchyardProvider: React.FC<SwitchyardProviderProps> = ({
 
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const contextKey = canonicalContextKey(context);
+  const [, forceSessionRebind] = useState(0);
 
   useEffect(() => {
-    session.start();
+    // Under React StrictMode (mount -> simulated unmount destroy() -> remount),
+    // never reuse a destroyed session instance: create a fresh session and rebind subscription.
+    if (!sessionRef.current || sessionRef.current.isDestroyed()) {
+      sessionRef.current = new SwitchyardBrowserSession(latestOptionsRef.current);
+      forceSessionRebind((n) => n + 1);
+    }
+    const active = sessionRef.current;
+    active.start();
     return () => {
-      session.destroy();
+      active.destroy();
     };
-  }, [session]);
+  }, []);
 
   useEffect(() => {
-    session.updateConfig({
+    const active = sessionRef.current;
+    if (!active || active.isDestroyed()) return;
+    active.updateConfig({
       clientKey,
       baseUrl,
       context,
       pollIntervalMs,
       requestTimeoutMs,
     });
-  }, [session, clientKey, baseUrl, contextKey, pollIntervalMs, requestTimeoutMs]);
+  }, [clientKey, baseUrl, contextKey, pollIntervalMs, requestTimeoutMs]);
 
   const value = useMemo<SwitchyardContextValue>(
     () => ({

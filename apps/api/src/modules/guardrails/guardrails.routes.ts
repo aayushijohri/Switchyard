@@ -16,7 +16,11 @@ guardrailsRouter.get('/', requireRole('viewer'), async (req: Request, res: Respo
   try {
     const { projectKey } = req.params;
     const envKey = typeof req.query.envKey === 'string' && req.query.envKey ? req.query.envKey : undefined;
-    const result = await guardrailsService.listGuardrails(req.orgId!, projectKey!, envKey);
+    const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+    const result = await guardrailsService.listGuardrails(req.orgId!, projectKey!, envKey, {
+      cursor,
+      limit: req.query.limit,
+    });
     res.json(result);
   } catch (err) {
     next(err);

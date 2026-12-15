@@ -34,21 +34,25 @@ Switchyard separates low-volume administrative writes from high-volume flag read
 
 ---
 
-## 3. Deterministic Rollouts (`packages/eval-core/src/bucket.ts`)
+## 3. Deterministic Multi-Variant Rollouts (`packages/eval-core/src/bucket.ts`)
 
 ```ts
-export function bucket(salt: string, keyValue: string): number {
-  const input = `${salt}:${keyValue}`;
-  const hash = createHash('sha256').update(input).digest();
-  const n = hash.readUInt32BE(0);
-  return n % 10000; // 0..9999 basis points
-}
+// Weighted Rendezvous (HRW) score per variant:
+// - Evaluates -ln(u) / weight deterministically per (salt, bucketKey, variantKey)
+// - Guarantees zero churn between unchanged variants and proportional monotonic shifts
 ```
 
-- **Scalar Bucketing Identity**: In `evaluate.ts`, `bucketBy` resolves safely to string/number/boolean primitives; objects, arrays, and functions are never coerced via `String(obj)` into `[object Object]` (which would cause unrelated entities to collide in the same bucket).
-- **Monotonic Ramp-Up**: At 25% (`2500` bps), buckets `0..2499` receive the enabled variant. Expanding to 50% (`5000` bps) grants `0..4999`, keeping 100% of previously included users without flicker.
-- **Per-Flag Salt Independence**: Random flag `salt` decorrelates user cohorts across flags.
-- **Negligible Modulo Bias**: $2^{32} \bmod 10000 = 7296$, yielding $\approx 0.00017\%$ worst-case deviation, verified empirically across 100,000 keys in `eval-core.test.ts`.
+- **Weighted Rendezvous (HRW) Stability**: For multi-variant rollouts, each variant computes a deterministic uniform hash score $u \in (0, 1]$ from `SHA-256(salt + ":" + key + ":" + variant)` and ranks by $-\ln(u) / w_i$. Increasing one variant's weight only pulls users cleanly into that variant without reshuffling unrelated variants into each other.
+- **Scalar Bucketing Identity**: In `evaluate.ts`, `bucketBy` resolves safely to string/number/boolean primitives; objects, arrays, and functions are never coerced via `String(obj)` into `[object Object]`.
+- **Per-Flag Salt Independence & Strict Typed Targeting**: Random flag `salt` decorrelates cohorts across flags, while `clauses.ts` enforces strict JSON type equality (`30 !== "30"`, `true !== "true"`) with explicit array values for `in`/`notIn`.
+
+---
+
+## 4. Additional Hardening Highlights (Stages 2–5)
+
+- **Centralized Production Approval Boundary (`approvalPolicy.ts`)**: All mutations touching protected environments (flags, variants, targeting, rollouts, segments, revision restores, schedules, and production API keys) verify approval requirements inside the database transaction before writing.
+- **Bounded DB-Outage Evaluation & Append-Only Audit Logs**: API keys and snapshots carry a bounded 10-minute stale outage fallback (`MAX_STALE_OUTAGE_MS`) while keeping normal healthy revocation TTLs at 5s (`API_KEY_CACHE_TTL_MS`). `audit_logs` are protected at the PostgreSQL layer by a `BEFORE UPDATE OR DELETE` trigger (`audit_logs_append_only`) and revoked privileges on the `switchyard_app` runtime role.
+- **Guardrail Rollback Safety & Re-arm Boundary (`guardrails.service.ts`)**: Guardrails persist explicit `rollbackEnabled` / `rollbackConfig` targets, enforce non-increasing exposure checks (`evaluateRollbackSafety`), lock the guardrail row `FOR UPDATE` before computing telemetry windows, validate DDSketch histogram `alpha` consistency, and ignore pre-`rearmedAt` samples.
 
 ---
 

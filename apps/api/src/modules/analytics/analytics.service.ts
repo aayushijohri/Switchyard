@@ -95,11 +95,19 @@ export class AnalyticsService {
         key: { in: uniqueKeys },
         configs: { some: { environmentId } },
       },
-      select: { id: true, key: true },
+      select: { id: true, key: true, variants: true },
     });
 
-    const keyToFlagId = new Map(flags.map((f) => [f.key, f.id]));
+    const flagByKey = new Map(
+      flags.map((f) => {
+        const variantKeys = new Set(
+          Array.isArray(f.variants) ? (f.variants as Array<{ key?: unknown }>).map((v) => String(v.key)) : []
+        );
+        return [f.key, { id: f.id, variantKeys }];
+      })
+    );
 
+    const strictValidation = Boolean(batchId);
     // Aggregate duplicate buckets within the batch first
     const aggregated = new Map<
       string,
@@ -111,21 +119,37 @@ export class AnalyticsService {
     const touchedFlagIds = new Set<string>();
 
     for (const evt of events) {
-      const flagId = keyToFlagId.get(evt.flagKey);
-      if (!flagId) {
+      const flagMeta = flagByKey.get(evt.flagKey);
+      if (!flagMeta) {
+        if (strictValidation) {
+          throw new ValidationError(`Unknown flagKey '${evt.flagKey}' in analytics batch`);
+        }
         ignored++;
         continue;
       }
+
+      const allowDefaultVariant =
+        evt.variantKey === '__default__' && (evt.reasonKind === 'ERROR' || evt.reasonKind === 'UNKNOWN');
+      if (!allowDefaultVariant && !flagMeta.variantKeys.has(evt.variantKey)) {
+        if (strictValidation) {
+          throw new ValidationError(
+            `Unknown variantKey '${evt.variantKey}' for flag '${evt.flagKey}' in analytics batch`
+          );
+        }
+        ignored++;
+        continue;
+      }
+
       accepted += evt.count;
-      touchedFlagIds.add(flagId);
+      touchedFlagIds.add(flagMeta.id);
       const bucketDate = truncateToHour(evt.hourBucket ? new Date(evt.hourBucket) : new Date(nowMs));
-      const aggKey = `${flagId}|${evt.variantKey}|${evt.reasonKind}|${bucketDate.toISOString()}`;
+      const aggKey = `${flagMeta.id}|${evt.variantKey}|${evt.reasonKind}|${bucketDate.toISOString()}`;
       const existing = aggregated.get(aggKey);
       if (existing) {
         existing.count += evt.count;
       } else {
         aggregated.set(aggKey, {
-          flagId,
+          flagId: flagMeta.id,
           variantKey: evt.variantKey || '__default__',
           reasonKind: evt.reasonKind,
           hourBucket: bucketDate,
@@ -160,15 +184,18 @@ export class AnalyticsService {
         `;
       }
 
+      // Record evaluation activity strictly in the decoupled `flag_evaluation_activity` table
+      // so high-frequency evaluations NEVER lock or mutate `flag_environment_configs.updated_at`.
       if (touchedFlagIds.size > 0) {
-        const flagIdsArr = Array.from(touchedFlagIds);
-        await tx.flagEnvironmentConfig.updateMany({
-          where: {
-            environmentId,
-            flagId: { in: flagIdsArr },
-          },
-          data: { lastEvaluatedAt: new Date() },
-        });
+        const nowTs = new Date();
+        for (const fId of touchedFlagIds) {
+          await tx.$executeRaw`
+            INSERT INTO flag_evaluation_activity (flag_id, environment_id, last_evaluated_at)
+            VALUES (${fId}::uuid, ${environmentId}::uuid, ${nowTs})
+            ON CONFLICT (flag_id, environment_id)
+            DO UPDATE SET last_evaluated_at = GREATEST(flag_evaluation_activity.last_evaluated_at, EXCLUDED.last_evaluated_at);
+          `;
+        }
       }
 
       return { accepted, ignored };

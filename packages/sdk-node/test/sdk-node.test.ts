@@ -432,4 +432,112 @@ describe('Node.js SDK (SwitchyardClient)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('Item E: Single-flight analytics flush, stable batchId across retries, poison batch isolation, and close() drain', async () => {
+    const sentPayloads: Array<{ batchId: string; events: Array<{ flagKey: string; count: number }> }> = [];
+    let failNext503 = true;
+
+    global.fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/sdk/v1/snapshot')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ ETag: '"snap-e"' }),
+          json: async () => mockSnapshot,
+        };
+      }
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      sentPayloads.push(parsed);
+
+      if (parsed.events?.some((e: any) => e.flagKey === 'poison-flag')) {
+        return { ok: false, status: 422 };
+      }
+      if (failNext503) {
+        failNext503 = false;
+        return { ok: false, status: 503 };
+      }
+      return { ok: true, status: 202, json: async () => ({ accepted: 1 }) };
+    });
+
+    const errors: Error[] = [];
+    const client = new SwitchyardClient({
+      apiKey: 'sy_srv_test',
+      baseUrl: 'http://localhost:4000',
+      analytics: { enabled: true, maxBatchSize: 1, flushIntervalMs: 60000, closeTimeoutMs: 2000 },
+      onError: (e) => errors.push(e),
+    });
+
+    await client.waitForReady({ timeoutMs: 1000 });
+    client.evaluate('new-checkout', { plan: 'pro' }, false);
+
+    // Concurrent flushes share single-flight and send once; 503 preserves identical batchId for retry
+    await Promise.all([client.flushAnalytics(), client.flushAnalytics()]);
+    expect(sentPayloads.length).toBe(1);
+    const firstBatchId = sentPayloads[0]!.batchId;
+
+    // Retry reuses exact same batchId and succeeds
+    await client.flushAnalytics();
+    expect(sentPayloads.length).toBe(2);
+    expect(sentPayloads[1]!.batchId).toBe(firstBatchId);
+
+    // Enqueue a poison batch followed by a healthy batch (maxBatchSize: 1 splits them)
+    (client as any).analyticsBuffer.set('poison|v|ERROR|2026-12-01T00:00:00.000Z', {
+      flagKey: 'poison-flag',
+      variantKey: 'v',
+      reasonKind: 'ERROR',
+      hourBucket: '2026-12-01T00:00:00.000Z',
+      count: 3,
+    });
+    client.evaluate('cart-limit', {}, 0);
+
+    // close() must drain ALL queued batches: drop poison 422 batch & still deliver healthy cart-limit batch!
+    await client.close({ flushTimeoutMs: 2000 });
+    const stats = client.getAnalyticsStats();
+    expect(stats.droppedBatches).toBe(1);
+    expect(stats.undeliveredEvents).toBe(3);
+    expect(stats.deliveredBatches).toBe(2);
+    expect(stats.queuedBatches).toBe(0);
+    expect(stats.bufferedEvents).toBe(0);
+  });
+
+  it('Item E: close() times out gracefully and reports undelivered event counts when endpoint hangs', async () => {
+    vi.useFakeTimers();
+    try {
+      global.fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith('/sdk/v1/snapshot')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({ ETag: '"snap-timeout"' }),
+            json: async () => mockSnapshot,
+          };
+        }
+        return await new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('Aborted by flushTimeoutMs')));
+        });
+      });
+
+      const errors: Error[] = [];
+      const client = new SwitchyardClient({
+        apiKey: 'sy_srv_test',
+        baseUrl: 'http://localhost:4000',
+        analytics: { enabled: true, flushIntervalMs: 60000, closeTimeoutMs: 150 },
+        onError: (e) => errors.push(e),
+      });
+
+      await client.waitForReady({ timeoutMs: 1000 });
+      client.evaluate('new-checkout', { plan: 'pro' }, false);
+      client.evaluate('new-checkout', { plan: 'pro' }, false);
+
+      const closePromise = client.close({ flushTimeoutMs: 150 });
+      await vi.advanceTimersByTimeAsync(200);
+      await closePromise;
+
+      const stats = client.getAnalyticsStats();
+      expect(stats.undeliveredEvents).toBe(2);
+      expect(errors.some((e) => e.message.includes('2 undelivered analytics'))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

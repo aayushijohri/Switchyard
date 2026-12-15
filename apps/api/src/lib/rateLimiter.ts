@@ -101,9 +101,17 @@ export function createRateLimiter(options: {
 export function createSharedRateLimiter(options: {
   windowMs: number;
   max: number;
+  keyPrefix?: string;
+  keyExtractor?: (req: Request) => string[];
   message?: string;
 }) {
-  const { windowMs, max, message = 'Too many authentication attempts. Please try again after 15 minutes.' } = options;
+  const {
+    windowMs,
+    max,
+    keyPrefix = 'rl',
+    keyExtractor,
+    message = 'Too many authentication attempts. Please try again after 15 minutes.',
+  } = options;
   const fallback = createRateLimiter(options);
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -111,33 +119,42 @@ export function createSharedRateLimiter(options: {
       return next();
     }
 
+    // Never trust raw X-Forwarded-For unless Express `trust proxy` explicitly resolved `req.ip`
     const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
-    const key = `auth:${req.baseUrl || req.path || '/'}:${ip}`;
+    const baseRoute = req.baseUrl || req.path || '/';
+    const keys = keyExtractor
+      ? keyExtractor(req)
+      : [`${keyPrefix}:${baseRoute}:${ip}`];
     const now = new Date();
     const nextResetAt = new Date(now.getTime() + windowMs);
 
     try {
-      const rows = await prisma.$queryRaw<Array<{ count: number; reset_at: Date }>>`
-        INSERT INTO rate_limit_buckets (key, count, reset_at)
-        VALUES (${key}, 1, ${nextResetAt})
-        ON CONFLICT (key) DO UPDATE
-        SET
-          count = CASE
-            WHEN rate_limit_buckets.reset_at <= NOW() THEN 1
-            ELSE rate_limit_buckets.count + 1
-          END,
-          reset_at = CASE
-            WHEN rate_limit_buckets.reset_at <= NOW() THEN ${nextResetAt}
-            ELSE rate_limit_buckets.reset_at
-          END
-        RETURNING count, reset_at;
-      `;
+      for (const key of keys) {
+        const rows = await prisma.$queryRaw<Array<{ count: number; reset_at: Date }>>`
+          INSERT INTO rate_limit_buckets (key, count, reset_at)
+          VALUES (${key}, 1, ${nextResetAt})
+          ON CONFLICT (key) DO UPDATE
+          SET
+            count = CASE
+              WHEN rate_limit_buckets.reset_at <= NOW() THEN 1
+              ELSE rate_limit_buckets.count + 1
+            END,
+            reset_at = CASE
+              WHEN rate_limit_buckets.reset_at <= NOW() THEN ${nextResetAt}
+              ELSE rate_limit_buckets.reset_at
+            END
+          RETURNING count, reset_at;
+        `;
 
-      const record = rows[0];
-      if (record && record.count > max) {
-        const retryAfterSeconds = Math.max(1, Math.ceil((new Date(record.reset_at).getTime() - Date.now()) / 1000));
-        res.setHeader('Retry-After', retryAfterSeconds.toString());
-        return next(new RateLimitedError(message));
+        const record = rows[0];
+        if (record && record.count > max) {
+          const retryAfterSeconds = Math.max(
+            1,
+            Math.ceil((new Date(record.reset_at).getTime() - Date.now()) / 1000)
+          );
+          res.setHeader('Retry-After', retryAfterSeconds.toString());
+          return next(new RateLimitedError(message));
+        }
       }
 
       return next();
@@ -149,11 +166,43 @@ export function createSharedRateLimiter(options: {
 }
 
 /**
- * 10 requests per 15 minutes per IP for authentication routes (login and signup).
- * Uses shared PostgreSQL buckets so limits hold across multiple API instances.
+ * 10 requests per 15 minutes per trusted IP AND normalized target email for auth routes.
+ * Prevents rotating X-Forwarded-For headers from bypassing account brute-force limits.
  */
 export const authRateLimiter = createSharedRateLimiter({
   windowMs: 15 * 60 * 1000,
   max: 10,
+  keyPrefix: 'auth',
+  keyExtractor: (req) => {
+    const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    const routeKey = `${req.baseUrl || ''}${req.path || ''}` || '/';
+    const keys = [`auth:ip:${routeKey}:${ip}`];
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (email && email.length <= 254) {
+      keys.push(`auth:acct:${routeKey}:${email}`);
+    }
+    return keys;
+  },
   message: 'Too many authentication attempts. Please try again after 15 minutes.',
+});
+
+export const sdkSnapshotRateLimiter = createSharedRateLimiter({
+  windowMs: 60 * 1000,
+  max: 300,
+  keyPrefix: 'sdk_snap',
+  message: 'Too many SDK snapshot requests; slow down and retry later',
+});
+
+export const sdkEvaluateRateLimiter = createSharedRateLimiter({
+  windowMs: 60 * 1000,
+  max: 600,
+  keyPrefix: 'sdk_eval',
+  message: 'Too many SDK evaluation requests; slow down and retry later',
+});
+
+export const sdkIngestionRateLimiter = createSharedRateLimiter({
+  windowMs: 60 * 1000,
+  max: 120,
+  keyPrefix: 'sdk_ingest',
+  message: 'Too many SDK ingestion requests; slow down and retry later',
 });

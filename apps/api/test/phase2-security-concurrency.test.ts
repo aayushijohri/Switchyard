@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createApp } from '../src/app.js';
 import { prisma } from '../src/lib/db.js';
+import { cleanupTestOrgsAndUsers } from './helpers/cleanup.js';
 import { authService } from '../src/modules/auth/auth.service.js';
 import { orgsService } from '../src/modules/orgs/orgs.service.js';
 import {
@@ -46,34 +47,10 @@ describe('Phase 2 — Security & Concurrency Tests', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 
-    for (const orgId of createdOrgIds) {
-      const projects = await prisma.project.findMany({ where: { orgId } });
-      const projectIds = projects.map((p) => p.id);
-      const envs = await prisma.environment.findMany({ where: { projectId: { in: projectIds } } });
-      const envIds = envs.map((e) => e.id);
-      const flags = await prisma.flag.findMany({ where: { projectId: { in: projectIds } } });
-      const flagIds = flags.map((f) => f.id);
-      const configs = await prisma.flagEnvironmentConfig.findMany({ where: { flagId: { in: flagIds } } });
-      const configIds = configs.map((c) => c.id);
-
-      await prisma.flagConfigRevision.deleteMany({ where: { flagEnvConfigId: { in: configIds } } });
-      await prisma.auditLog.deleteMany({ where: { orgId } });
-      await prisma.apiKey.deleteMany({ where: { environmentId: { in: envIds } } });
-      await prisma.flagEnvironmentConfig.deleteMany({ where: { id: { in: configIds } } });
-      await prisma.flag.deleteMany({ where: { id: { in: flagIds } } });
-      await prisma.environment.deleteMany({ where: { id: { in: envIds } } });
-      await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
-      await prisma.membership.deleteMany({ where: { orgId } });
-      await prisma.organization.deleteMany({ where: { id: orgId } });
-    }
-
-    if (createdUserIds.length > 0) {
-      await prisma.refreshToken.deleteMany({ where: { userId: { in: createdUserIds } } });
-      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
-    }
+    await cleanupTestOrgsAndUsers(createdOrgIds, createdUserIds);
   });
 
-  it('44-46. Concurrent refresh requests cannot both rotate the same refresh token', async () => {
+  it('44-46. Simultaneous concurrent refresh uses bounded grace without family revocation, while malicious replay revokes the family', async () => {
     const signup = await authService.signup({
       name: 'Refresh Race',
       email: `race-${randomUUID().slice(0, 8)}@example.com`,
@@ -83,22 +60,23 @@ describe('Phase 2 — Security & Concurrency Tests', () => {
     createdOrgIds.push(signup.organization.id);
     createdUserIds.push(signup.user.id);
 
+    // Two legitimate concurrent tab refreshes with the same token within the grace window both succeed cleanly
     const results = await Promise.allSettled([
       authService.refresh(signup.refreshToken),
       authService.refresh(signup.refreshToken),
     ]);
 
-    const fulfilled = results.filter((r) => r.status === 'fulfilled');
-    const rejected = results.filter((r) => r.status === 'rejected');
+    const fulfilled = results.filter((r) => r.status === 'fulfilled') as Array<
+      PromiseFulfilledResult<{ accessToken: string; refreshToken: string }>
+    >;
+    expect(fulfilled.length).toBe(2);
 
-    expect(fulfilled.length).toBe(1);
-    expect(rejected.length).toBe(1);
-    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(UnauthenticatedError);
+    // A 3rd replay of the already grace-consumed old token MUST trigger malicious replay detection & revoke the whole family!
+    await expect(authService.refresh(signup.refreshToken)).rejects.toThrow(UnauthenticatedError);
 
-    // Reuse detection must also revoke the newly minted token in that family!
-    const winnerNewToken = (fulfilled[0] as PromiseFulfilledResult<{ accessToken: string; refreshToken: string }>).value
-      .refreshToken;
-    await expect(authService.refresh(winnerNewToken)).rejects.toThrow(UnauthenticatedError);
+    // Both newly minted sibling tokens in that compromised family are now revoked immediately
+    await expect(authService.refresh(fulfilled[0]!.value.refreshToken)).rejects.toThrow(UnauthenticatedError);
+    await expect(authService.refresh(fulfilled[1]!.value.refreshToken)).rejects.toThrow(UnauthenticatedError);
   });
 
   it('47-49. Demoted or removed memberships immediately lose privileges on existing valid JWTs', async () => {

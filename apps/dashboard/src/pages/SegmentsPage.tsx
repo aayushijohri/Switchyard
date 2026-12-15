@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Target, Trash2, Archive, Edit3 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
@@ -10,9 +11,10 @@ import { Input } from '../components/ui/Input.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const SegmentsPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const queryClient = useQueryClient();
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -28,8 +30,9 @@ export const SegmentsPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
-  const { data, isLoading, hasNextPage, fetchNextPage, isFetchingNextPage } = useInfiniteQuery({
+  const { data, isLoading, isError, error, refetch, hasNextPage, fetchNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ['segments', 'paged', projectKey],
+    enabled: Boolean(projectKey),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ limit: '25' });
@@ -173,6 +176,10 @@ export const SegmentsPage: React.FC = () => {
       <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
           <div className="p-10 text-center text-xs font-mono text-text-3">Loading targeting segments...</div>
+        ) : isError ? (
+          <div className="p-4">
+            <QueryErrorState title="Failed to load targeting segments" error={error} onRetry={() => refetch()} />
+          </div>
         ) : segments.length === 0 ? (
           <EmptyState
             icon={<Target size={16} />}

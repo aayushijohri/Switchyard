@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { NavLink, Outlet, useNavigate, useParams, useLocation, Link } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate, useLocation, Link } from 'react-router-dom';
 import {
   LayoutDashboard,
   Flag,
@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../lib/authContext.js';
+import { useResolvedProjectKey } from '../../lib/useProjectContext.js';
 import { DEMO_URL } from '../../lib/env.js';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '../../lib/api.js';
@@ -30,11 +31,11 @@ import { Modal } from '../ui/Modal.js';
 import { Input } from '../ui/Input.js';
 import { Button } from '../ui/Button.js';
 import { SwitchyardMark } from '../ui/SwitchyardMark.js';
+import { QueryErrorState } from '../ui/QueryState.js';
 
 export const AppShell: React.FC = () => {
   const { user, organization, role, logout } = useAuth();
   const navigate = useNavigate();
-  const { projectKey } = useParams();
   const location = useLocation();
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -61,14 +62,12 @@ export const AppShell: React.FC = () => {
     }
   }, [theme]);
 
-  const { data: projectsData, refetch: refetchProjects } = useQuery({
-    queryKey: ['projects'],
-    queryFn: () => apiRequest<{ items: any[] }>('/api/projects'),
-  });
-
-  const projects = projectsData?.items || [];
-  const activeProject = projects.find((p) => p.key === projectKey) || projects[0];
-  const currentProjectKey = projectKey || activeProject?.key || 'my-first-project';
+  const {
+    projectKey: currentProjectKey,
+    projects,
+    projectsError,
+    refetchProjects,
+  } = useResolvedProjectKey();
 
   const { data: pendingApprovalsData } = useQuery({
     queryKey: ['approvals', currentProjectKey, 'pending-count'],
@@ -175,22 +174,28 @@ export const AppShell: React.FC = () => {
             </button>
           </div>
           <div className="relative">
-            <select
-              aria-label="Select active project"
-              value={currentProjectKey}
-              onChange={(e) => {
-                navigate(`/p/${e.target.value}/overview`);
-                setMobileMenuOpen(false);
-              }}
-              className="w-full h-8 pl-2.5 pr-7 bg-bg-2 border border-border rounded-md text-xs text-text-1 font-medium focus:outline-none focus:border-accent appearance-none cursor-pointer"
-            >
-              {projects.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown size={13} className="absolute right-2.5 top-2.5 text-text-3 pointer-events-none" />
+            {projectsError ? (
+              <QueryErrorState compact title="Projects unavailable" error={projectsError} onRetry={() => refetchProjects()} />
+            ) : (
+              <>
+                <select
+                  aria-label="Select active project"
+                  value={currentProjectKey}
+                  onChange={(e) => {
+                    navigate(`/p/${e.target.value}/overview`);
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full h-8 pl-2.5 pr-7 bg-bg-2 border border-border rounded-md text-xs text-text-1 font-medium focus:outline-none focus:border-accent appearance-none cursor-pointer"
+                >
+                  {projects.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown size={13} className="absolute right-2.5 top-2.5 text-text-3 pointer-events-none" />
+              </>
+            )}
           </div>
         </div>
 

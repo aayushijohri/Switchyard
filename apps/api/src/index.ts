@@ -2,6 +2,7 @@ import { createApp } from './app.js';
 import { getConfig } from './lib/config.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/db.js';
+import { runRetentionCleanup } from './lib/retention.js';
 import { schedulesService } from './modules/schedules/schedules.service.js';
 
 const config = getConfig();
@@ -19,11 +20,9 @@ const schedulePollTimer = setInterval(() => {
 }, 15000);
 schedulePollTimer.unref();
 
-// Periodic cleanup of expired rate limit buckets & refresh tokens
+// Periodic bounded retention cleanup of expired tokens, rate-limit buckets, and aged telemetry
 const housekeepingTimer = setInterval(() => {
-  prisma.rateLimitBucket
-    .deleteMany({ where: { resetAt: { lt: new Date() } } })
-    .catch((err) => logger.warn({ err }, 'RateLimitBucket cleanup failed'));
+  runRetentionCleanup().catch((err) => logger.warn({ err }, 'Retention cleanup tick failed'));
 }, 15 * 60 * 1000);
 housekeepingTimer.unref();
 

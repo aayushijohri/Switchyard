@@ -4,6 +4,7 @@ import { Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createApp } from '../src/app.js';
 import { prisma } from '../src/lib/db.js';
+import { cleanupTestOrgsAndUsers } from './helpers/cleanup.js';
 import { authService } from '../src/modules/auth/auth.service.js';
 import { approvalsService } from '../src/modules/approvals/approvals.service.js';
 import { schedulesService } from '../src/modules/schedules/schedules.service.js';
@@ -31,28 +32,7 @@ describe('Final Quality Pass — Analytics Security, Guardrails, Approvals, Sche
   });
 
   afterAll(async () => {
-    for (const orgId of createdOrgIds) {
-      await prisma.telemetrySample.deleteMany({ where: { environment: { project: { orgId } } } });
-      await prisma.analyticsIngestionBatch.deleteMany({ where: { environment: { project: { orgId } } } });
-      await prisma.evaluationCount.deleteMany({ where: { environment: { project: { orgId } } } });
-      await prisma.rolloutGuardrail.deleteMany({ where: { project: { orgId } } });
-      await prisma.scheduledChange.deleteMany({ where: { orgId } });
-      await prisma.approvalRequest.deleteMany({ where: { orgId } });
-      await prisma.segment.deleteMany({ where: { project: { orgId } } });
-      await prisma.flagConfigRevision.deleteMany({ where: { flagEnvConfig: { flag: { project: { orgId } } } } });
-      await prisma.flagEnvironmentConfig.deleteMany({ where: { flag: { project: { orgId } } } });
-      await prisma.flag.deleteMany({ where: { project: { orgId } } });
-      await prisma.apiKey.deleteMany({ where: { environment: { project: { orgId } } } });
-      await prisma.auditLog.deleteMany({ where: { orgId } });
-      await prisma.environment.deleteMany({ where: { project: { orgId } } });
-      await prisma.project.deleteMany({ where: { orgId } });
-      await prisma.membership.deleteMany({ where: { orgId } });
-      await prisma.organization.deleteMany({ where: { id: orgId } });
-    }
-    for (const userId of createdUserIds) {
-      await prisma.refreshToken.deleteMany({ where: { userId } });
-      await prisma.user.deleteMany({ where: { id: userId } });
-    }
+    await cleanupTestOrgsAndUsers(createdOrgIds, createdUserIds);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 

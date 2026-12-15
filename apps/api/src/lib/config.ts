@@ -7,7 +7,7 @@ const ConfigSchema = z.object({
   PORT: z.coerce.number().default(4000),
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   APP_ORIGIN: z.string().default('http://localhost:5173'),
-  TRUST_PROXY: z.string().default('1'),
+  TRUST_PROXY: z.string().default('false'),
   LOG_LEVEL: z.string().default('info'),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   JWT_ACCESS_SECRET: z.string().min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),

@@ -8,6 +8,7 @@ import {
 } from '@switchyard/eval-core';
 import { Poller, PollStepResult } from './poller.js';
 import {
+  AnalyticsStats,
   ChangeCallback,
   EvaluationCounterEvent,
   SdkStatus,
@@ -15,6 +16,8 @@ import {
   SnapshotPayload,
   SwitchyardClientOptions,
 } from './types.js';
+
+export type { AnalyticsStats };
 
 function getHourBucketIso(date = new Date()): string {
   const bucketed = new Date(date);
@@ -31,6 +34,7 @@ export class SwitchyardClient {
   private readonly analyticsEnabled: boolean;
   private readonly analyticsFlushIntervalMs: number;
   private readonly analyticsMaxBatchSize: number;
+  private readonly analyticsCloseTimeoutMs: number;
   private readonly onError?: (err: Error) => void;
 
   private flags = new Map<string, FlagDefinition>();
@@ -44,7 +48,11 @@ export class SwitchyardClient {
   private poller: Poller | null = null;
   private analyticsTimer: NodeJS.Timeout | null = null;
   private analyticsBuffer = new Map<string, EvaluationCounterEvent>();
-  private failedAnalyticsBatches: Array<{ batchId: string; events: EvaluationCounterEvent[] }> = [];
+  private queuedAnalyticsBatches: Array<{ batchId: string; events: EvaluationCounterEvent[] }> = [];
+  private analyticsFlushPromise: Promise<void> | null = null;
+  private deliveredBatches = 0;
+  private droppedBatches = 0;
+  private undeliveredEvents = 0;
   private closed = false;
   private changeListeners = new Set<ChangeCallback>();
   private initialLoadPromise: Promise<SnapshotFetchResult> | null = null;
@@ -61,8 +69,23 @@ export class SwitchyardClient {
     this.maxBackoffMs = options.maxBackoffMs;
     this.analyticsEnabled = Boolean(options.analytics?.enabled);
     this.analyticsFlushIntervalMs = Math.max(options.analytics?.flushIntervalMs ?? 30000, 5000);
-    this.analyticsMaxBatchSize = Math.max(options.analytics?.maxBatchSize ?? 200, 1);
+    this.analyticsMaxBatchSize = Math.min(Math.max(options.analytics?.maxBatchSize ?? 200, 1), 200);
+    this.analyticsCloseTimeoutMs = Math.max(options.analytics?.closeTimeoutMs ?? 5000, 50);
     this.onError = options.onError;
+  }
+
+  public getAnalyticsStats(): AnalyticsStats {
+    let bufferedEvents = 0;
+    for (const evt of this.analyticsBuffer.values()) {
+      bufferedEvents += evt.count;
+    }
+    return {
+      bufferedEvents,
+      queuedBatches: this.queuedAnalyticsBatches.length,
+      deliveredBatches: this.deliveredBatches,
+      droppedBatches: this.droppedBatches,
+      undeliveredEvents: this.undeliveredEvents,
+    };
   }
 
   public getStatus(): SdkStatus {
@@ -183,46 +206,111 @@ export class SwitchyardClient {
     }
   }
 
+  private enqueueBufferedAnalytics(): void {
+    if (this.analyticsBuffer.size === 0) return;
+
+    const allEvents = Array.from(this.analyticsBuffer.values());
+    this.analyticsBuffer.clear();
+
+    const chunkSize = this.analyticsMaxBatchSize;
+    for (let i = 0; i < allEvents.length; i += chunkSize) {
+      const chunk = allEvents.slice(i, i + chunkSize);
+      if (this.queuedAnalyticsBatches.length >= 50) {
+        const dropped = this.queuedAnalyticsBatches.shift();
+        if (dropped) {
+          this.droppedBatches++;
+          const droppedCount = dropped.events.reduce((sum, e) => sum + e.count, 0);
+          this.undeliveredEvents += droppedCount;
+          this.onError?.(
+            new Error(`Analytics retry queue full; dropped batch ${dropped.batchId} (${droppedCount} events)`)
+          );
+        }
+      }
+      this.queuedAnalyticsBatches.push({ batchId: randomUUID(), events: chunk });
+    }
+  }
+
   /**
    * Flushes aggregated privacy-safe evaluation counters (zero user context/PII) to POST /sdk/v1/events.
-   * Uses a stable batchId across retries so server-side ingestion remains idempotent.
+   * Uses a single-flight lock so concurrent flushes never send the same batch simultaneously,
+   * preserves a stable batchId across retries, and isolates non-retryable 4xx poison batches.
    */
-  public async flushAnalytics(): Promise<void> {
-    if (this.analyticsBuffer.size > 0) {
-      const events = Array.from(this.analyticsBuffer.values()).slice(0, 500);
-      for (const evt of events) {
-        this.analyticsBuffer.delete(`${evt.flagKey}|${evt.variantKey}|${evt.reasonKind}|${evt.hourBucket}`);
-      }
-      if (this.failedAnalyticsBatches.length < 20) {
-        this.failedAnalyticsBatches.push({ batchId: randomUUID(), events });
+  public async flushAnalytics(options: { drain?: boolean; timeoutMs?: number } = {}): Promise<void> {
+    if (this.analyticsFlushPromise) {
+      await this.analyticsFlushPromise;
+      if (!options.drain) {
+        return;
       }
     }
 
-    if (this.failedAnalyticsBatches.length === 0) return;
+    const run = (async () => {
+      const deadline = options.timeoutMs !== undefined ? Date.now() + options.timeoutMs : Infinity;
 
-    const batch = this.failedAnalyticsBatches[0]!;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.requestTimeoutMs);
+      while (true) {
+        this.enqueueBufferedAnalytics();
+        if (this.queuedAnalyticsBatches.length === 0) {
+          break;
+        }
+        if (Date.now() >= deadline) {
+          break;
+        }
+
+        const batch = this.queuedAnalyticsBatches[0]!;
+        const remainingMs = Number.isFinite(deadline)
+          ? Math.max(50, Math.min(this.requestTimeoutMs, deadline - Date.now()))
+          : this.requestTimeoutMs;
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), remainingMs);
+        try {
+          const res = await fetch(`${this.baseUrl}/sdk/v1/events`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${this.apiKey}`,
+            },
+            body: JSON.stringify({ batchId: batch.batchId, events: batch.events }),
+            signal: controller.signal,
+          });
+
+          if (!res.ok) {
+            const isPermanentClientRejection =
+              res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+            if (isPermanentClientRejection) {
+              // Isolate poison/oversized batch so later healthy batches are not blocked forever
+              this.queuedAnalyticsBatches.shift();
+              this.droppedBatches++;
+              const lostCount = batch.events.reduce((sum, e) => sum + e.count, 0);
+              this.undeliveredEvents += lostCount;
+              this.onError?.(
+                new Error(`Dropped invalid analytics batch ${batch.batchId}: HTTP ${res.status} (${lostCount} events)`)
+              );
+              continue;
+            }
+            throw new Error(`Analytics flush failed: HTTP ${res.status}`);
+          }
+
+          this.queuedAnalyticsBatches.shift();
+          this.deliveredBatches++;
+        } catch (err) {
+          if (this.onError && err instanceof Error) {
+            this.onError(err);
+          }
+          // Transient error: keep batch with identical batchId at queue head and stop loop until next interval/drain
+          break;
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+    })();
+
+    this.analyticsFlushPromise = run;
     try {
-      const res = await fetch(`${this.baseUrl}/sdk/v1/events`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify({ batchId: batch.batchId, events: batch.events }),
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`Analytics flush failed: HTTP ${res.status}`);
-      }
-      this.failedAnalyticsBatches.shift();
-    } catch (err) {
-      if (this.onError && err instanceof Error) {
-        this.onError(err);
-      }
+      await run;
     } finally {
-      clearTimeout(timeout);
+      if (this.analyticsFlushPromise === run) {
+        this.analyticsFlushPromise = null;
+      }
     }
   }
 
@@ -439,7 +527,7 @@ export class SwitchyardClient {
     }
   }
 
-  public async close(): Promise<void> {
+  public async close(options: { flushTimeoutMs?: number } = {}): Promise<void> {
     this.closed = true;
     if (this.poller) {
       this.poller.stop();
@@ -450,7 +538,24 @@ export class SwitchyardClient {
       this.analyticsTimer = null;
     }
     if (this.analyticsEnabled) {
-      await this.flushAnalytics();
+      const timeoutMs = options.flushTimeoutMs ?? this.analyticsCloseTimeoutMs;
+      await this.flushAnalytics({ drain: true, timeoutMs });
+
+      let remainingEvents = 0;
+      for (const evt of this.analyticsBuffer.values()) {
+        remainingEvents += evt.count;
+      }
+      for (const batch of this.queuedAnalyticsBatches) {
+        remainingEvents += batch.events.reduce((sum, e) => sum + e.count, 0);
+      }
+      if (remainingEvents > 0) {
+        this.undeliveredEvents += remainingEvents;
+        this.onError?.(
+          new Error(`SwitchyardClient close() timed out or failed with ${remainingEvents} undelivered analytics event(s)`)
+        );
+      }
+      this.analyticsBuffer.clear();
+      this.queuedAnalyticsBatches = [];
     }
     this.changeListeners.clear();
   }

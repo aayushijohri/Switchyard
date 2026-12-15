@@ -1,19 +1,21 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Search, Tag, Copy, Check, Archive, RotateCcw, Lock, Flag } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 import { SwitchToggle } from '../components/ui/SwitchToggle.js';
 import { CreateFlagModal } from './CreateFlagModal.js';
 
 export const FlagsListPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
@@ -39,11 +41,13 @@ export const FlagsListPage: React.FC = () => {
 
   const { data: envsData } = useQuery({
     queryKey: ['environments', projectKey],
+    enabled: Boolean(projectKey),
     queryFn: () => apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/environments`),
   });
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['flags', projectKey, search, kindFilter, showArchived],
+    enabled: Boolean(projectKey),
     queryFn: () =>
       apiRequest<{ items: any[]; nextCursor: string | null }>(
         `/api/projects/${projectKey}/flags?search=${encodeURIComponent(search)}&kind=${kindFilter}&archived=${showArchived}&limit=25`
@@ -276,7 +280,9 @@ export const FlagsListPage: React.FC = () => {
         {isLoading ? (
           <div className="p-10 text-center text-xs font-mono text-text-3">Loading feature flags...</div>
         ) : error ? (
-          <div className="p-8 text-center text-xs text-danger">Failed to load feature flags.</div>
+          <div className="p-4">
+            <QueryErrorState title="Failed to load feature flags" error={error} onRetry={() => refetch()} />
+          </div>
         ) : flags.length === 0 ? (
           <EmptyState
             icon={<Flag size={16} />}

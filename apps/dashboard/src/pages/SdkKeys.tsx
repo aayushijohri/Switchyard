@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Copy, Check, Terminal, Trash2, Key } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { SDK_API_BASE_URL } from '../lib/env.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -11,9 +11,10 @@ import { Input } from '../components/ui/Input.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const SdkKeysPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const queryClient = useQueryClient();
 
   const [activeEnv, setActiveEnv] = useState<'development' | 'staging' | 'production'>('development');
@@ -30,8 +31,9 @@ export const SdkKeysPage: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error: queryError, refetch } = useQuery({
     queryKey: ['api-keys', projectKey, activeEnv],
+    enabled: Boolean(projectKey),
     queryFn: () =>
       apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/environments/${activeEnv}/api-keys`),
   });
@@ -175,6 +177,10 @@ function Checkout() {
 
           {isLoading ? (
             <div className="p-8 text-center text-xs font-mono text-text-3">Loading API keys...</div>
+          ) : isError ? (
+            <div className="p-4">
+              <QueryErrorState title="Failed to load API keys" error={queryError} onRetry={() => refetch()} />
+            </div>
           ) : keys.length === 0 ? (
             <EmptyState
               icon={<Key size={16} />}

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createApp } from '../src/app.js';
 import { prisma } from '../src/lib/db.js';
+import { cleanupTestOrgsAndUsers } from './helpers/cleanup.js';
 import { SwitchyardClient } from '@switchyard/sdk-node';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
@@ -31,46 +32,7 @@ describe('Genuine End-to-End API and SDK Workflow (19-Step Verification)', () =>
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-
-    // Clean up test entities in strict reverse dependency order
-    for (const orgId of createdOrgIds) {
-      try {
-        const projects = await prisma.project.findMany({ where: { orgId } });
-        const projectIds = projects.map((p) => p.id);
-
-        const envs = await prisma.environment.findMany({ where: { projectId: { in: projectIds } } });
-        const envIds = envs.map((e) => e.id);
-
-        const flags = await prisma.flag.findMany({ where: { projectId: { in: projectIds } } });
-        const flagIds = flags.map((f) => f.id);
-
-        const configs = await prisma.flagEnvironmentConfig.findMany({
-          where: { flagId: { in: flagIds } },
-        });
-        const configIds = configs.map((c) => c.id);
-
-        await prisma.flagConfigRevision.deleteMany({ where: { flagEnvConfigId: { in: configIds } } });
-        await prisma.auditLog.deleteMany({ where: { orgId } });
-        await prisma.apiKey.deleteMany({ where: { environmentId: { in: envIds } } });
-        await prisma.flagEnvironmentConfig.deleteMany({ where: { id: { in: configIds } } });
-        await prisma.flag.deleteMany({ where: { id: { in: flagIds } } });
-        await prisma.environment.deleteMany({ where: { id: { in: envIds } } });
-        await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
-        await prisma.membership.deleteMany({ where: { orgId } });
-        await prisma.organization.deleteMany({ where: { id: orgId } });
-      } catch (err) {
-        console.warn(`[Cleanup Warning Org ${orgId}]:`, err);
-      }
-    }
-
-    if (createdUserIds.length > 0) {
-      try {
-        await prisma.refreshToken.deleteMany({ where: { userId: { in: createdUserIds } } });
-        await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
-      } catch (err) {
-        console.warn('[Cleanup Warning Users]:', err);
-      }
-    }
+    await cleanupTestOrgsAndUsers(createdOrgIds, createdUserIds);
   });
 
   it('Executes the genuine 19-step workflow against real Express API, PostgreSQL, and Node SDK', async () => {

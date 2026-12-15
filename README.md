@@ -90,7 +90,7 @@ npm run dev:demo
 | `PORT` | API HTTP port | `4000` |
 | `NODE_ENV` | `development`, `production`, or `test` | `development` |
 | `APP_ORIGIN` | Allowed CORS origin(s), comma-separated | `http://localhost:5173` |
-| `TRUST_PROXY` | Express `trust proxy` setting (`false`, `true`, hop count, or CIDR) | `1` (set `false` if not behind a proxy) |
+| `TRUST_PROXY` | Express `trust proxy` setting (`false`, `true`, hop count, or CIDR) | `false` (explicitly configure when behind a reverse proxy) |
 | `LOG_LEVEL` | Pino log level | `info` |
 | `DATABASE_URL` | PostgreSQL 16 connection string | `postgresql://postgres:postgres@localhost:5432/switchyard?schema=public` |
 | `JWT_ACCESS_SECRET` | Min 32-char secret for signing 15m access JWTs | Generate 32-byte random hex |
@@ -112,8 +112,13 @@ npm run typecheck                                   # tsc --noEmit across worksp
 npm run build                                       # Build all 6 workspaces
 npx --workspace=@switchyard/api prisma validate     # Validate Prisma schema
 npx --workspace=@switchyard/api prisma migrate status
-npx vitest run                                      # Full test suite (requires Postgres on localhost:5432)
-npm run bench                                       # Reproducible eval-core throughput benchmark
+npm run test:unit                                   # Pure unit & UI component suites (no DB required)
+npm run test:integration                            # PostgreSQL integration suites (requires Postgres)
+npm run test:built                                  # Built ESM server smoke tests
+npm run test:e2e                                    # Playwright browser E2E suite (requires built apps & Postgres)
+npm run bench                                       # In-process @switchyard/eval-core microbenchmark
+npm run load-test -- --self-test                    # Real HTTP /sdk/v1/snapshot & /evaluate load test
+docker compose up --build                           # Full-stack Docker Compose (Postgres, API, Dashboard, Demo Store)
 ```
 
 ### Verified Test Coverage (95 Tests across 14 Files — 0 Skipped)
@@ -149,7 +154,7 @@ Executed after `npm run build` via `npm run bench` (`scripts/benchmark.mjs`, `No
 - **Multi-clause targeting rule evaluation**: `1,812,280 ops/sec` (`0.5518 µs` mean, `0.3834 µs` p50 batch, `1.4230 µs` p95 batch)
 - **Segment lookup + SHA-256 rollout allocation**: `141,936 ops/sec` (`7.0454 µs` mean, `6.9444 µs` p50 batch, `9.4772 µs` p95 batch)
 
-*Measured synchronously in-process against schema-validated `FlagDefinition` objects; excludes HTTP snapshot download.*
+*In-process microbenchmark only: synchronous `@switchyard/eval-core` evaluation in Node.js memory (zero HTTP, zero Express middleware, zero PostgreSQL). Use `npm run load-test -- --self-test` (`scripts/load-test.mjs`) to measure real HTTP `/sdk/v1/snapshot` and `/sdk/v1/evaluate` throughput and latency percentiles.*
 
 ---
 

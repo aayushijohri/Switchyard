@@ -23,6 +23,7 @@ model User {
   requestedApprovals ApprovalRequest[] @relation("ApprovalRequester")
   reviewedApprovals  ApprovalRequest[] @relation("ApprovalReviewer")
   createdGuardrails  RolloutGuardrail[]
+  sentInvitations    OrganizationInvitation[]
 
   @@map("users")
 }
@@ -34,6 +35,7 @@ model Organization {
   createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz
 
   memberships      Membership[]
+  invitations      OrganizationInvitation[]
   projects         Project[]
   auditLogs        AuditLog[]
   approvalRequests ApprovalRequest[]
@@ -45,7 +47,7 @@ model Membership {
   id        String       @id @default(uuid()) @db.Uuid
   userId    String       @map("user_id") @db.Uuid
   orgId     String       @map("org_id") @db.Uuid
-  role      String       // owner, editor, viewer
+  role      String       // owner, admin, editor, viewer
   createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz
 
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -56,14 +58,36 @@ model Membership {
   @@map("memberships")
 }
 
+model OrganizationInvitation {
+  id         String    @id @default(uuid()) @db.Uuid
+  orgId      String    @map("org_id") @db.Uuid
+  email      String
+  role       String    // owner, admin, editor, viewer
+  tokenHash  String    @unique @map("token_hash")
+  invitedBy  String    @map("invited_by") @db.Uuid
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz
+  acceptedAt DateTime? @map("accepted_at") @db.Timestamptz
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+
+  organization Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  inviter      User         @relation(fields: [invitedBy], references: [id], onDelete: Restrict)
+
+  @@index([orgId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([orgId, email])
+  @@map("org_invitations")
+}
+
 model RefreshToken {
-  id        String       @id @default(uuid()) @db.Uuid
-  userId    String       @map("user_id") @db.Uuid
-  tokenHash String       @unique @map("token_hash")
-  familyId  String       @map("family_id") @db.Uuid
-  expiresAt DateTime     @map("expires_at") @db.Timestamptz
-  revokedAt DateTime?    @map("revoked_at") @db.Timestamptz
-  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  id                  String    @id @default(uuid()) @db.Uuid
+  userId              String    @map("user_id") @db.Uuid
+  tokenHash           String    @unique @map("token_hash")
+  familyId            String    @map("family_id") @db.Uuid
+  replacedByTokenHash String?   @map("replaced_by_token_hash")
+  graceUsed           Boolean   @default(false) @map("grace_used")
+  expiresAt           DateTime  @map("expires_at") @db.Timestamptz
+  revokedAt           DateTime? @map("revoked_at") @db.Timestamptz
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -113,37 +137,53 @@ model Environment {
   guardrails       RolloutGuardrail[]
   telemetrySamples TelemetrySample[]
   analyticsBatches AnalyticsIngestionBatch[]
+  evalActivity     FlagEvaluationActivity[]
 
   @@unique([projectId, key])
   @@map("environments")
 }
 
 model Flag {
-  id          String                  @id @default(uuid()) @db.Uuid
-  projectId   String                  @map("project_id") @db.Uuid
-  key         String
-  name        String
-  description String?
-  kind        String                  // boolean, string, number, json
-  variants    Json
-  salt        String
-  tags        String[]                @default([])
-  archivedAt  DateTime?               @map("archived_at") @db.Timestamptz
-  createdBy   String                  @map("created_by") @db.Uuid
-  createdAt   DateTime                @default(now()) @map("created_at") @db.Timestamptz
+  id            String                  @id @default(uuid()) @db.Uuid
+  projectId     String                  @map("project_id") @db.Uuid
+  key           String
+  name          String
+  description   String?
+  kind          String                  // boolean, string, number, json
+  variants      Json
+  salt          String
+  tags          String[]                @default([])
+  clientVisible Boolean                 @default(true) @map("client_visible")
+  archivedAt    DateTime?               @map("archived_at") @db.Timestamptz
+  createdBy     String                  @map("created_by") @db.Uuid
+  createdAt     DateTime                @default(now()) @map("created_at") @db.Timestamptz
 
-  project          Project                 @relation(fields: [projectId], references: [id], onDelete: Restrict)
-  creator          User                    @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  project          Project                  @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  creator          User                     @relation(fields: [createdBy], references: [id], onDelete: Restrict)
   configs          FlagEnvironmentConfig[]
   evaluationCounts EvaluationCount[]
   scheduledChanges ScheduledChange[]
   approvalRequests ApprovalRequest[]
   guardrails       RolloutGuardrail[]
   telemetrySamples TelemetrySample[]
+  evalActivity     FlagEvaluationActivity[]
 
   @@unique([projectId, key])
   @@index([projectId, archivedAt])
   @@map("flags")
+}
+
+model FlagEvaluationActivity {
+  flagId          String   @map("flag_id") @db.Uuid
+  environmentId   String   @map("environment_id") @db.Uuid
+  lastEvaluatedAt DateTime @map("last_evaluated_at") @db.Timestamptz
+
+  flag        Flag        @relation(fields: [flagId], references: [id], onDelete: Cascade)
+  environment Environment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+
+  @@id([flagId, environmentId])
+  @@index([environmentId, lastEvaluatedAt])
+  @@map("flag_evaluation_activity")
 }
 
 model FlagEnvironmentConfig {
@@ -213,12 +253,14 @@ model ScheduledChange {
   actionType        String    @map("action_type") // toggle, config_update
   proposedEnabled   Boolean   @map("proposed_enabled")
   proposedConfig    Json?     @map("proposed_config")
+  expectedVersion   Int?      @map("expected_version")
   scheduledAt       DateTime  @map("scheduled_at") @db.Timestamptz
   timezone          String    @default("UTC")
   status            String    @default("pending") // pending, completed, cancelled, failed
   comment           String?
   approvalRequestId String?   @map("approval_request_id") @db.Uuid
   executionAttempts Int       @default(0) @map("execution_attempts")
+  nextAttemptAt     DateTime? @map("next_attempt_at") @db.Timestamptz
   lastError         String?   @map("last_error")
   appliedVersion    Int?      @map("applied_version")
   executedAt        DateTime? @map("executed_at") @db.Timestamptz
@@ -231,7 +273,7 @@ model ScheduledChange {
   flag        Flag        @relation(fields: [flagId], references: [id], onDelete: Cascade)
   creator     User        @relation(fields: [createdBy], references: [id], onDelete: Restrict)
 
-  @@index([status, scheduledAt])
+  @@index([status, scheduledAt, nextAttemptAt])
   @@index([orgId, projectId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([projectId, createdAt(sort: Desc)])
   @@index([flagId, environmentId])
@@ -283,6 +325,8 @@ model RolloutGuardrail {
   minSampleSize      Int       @default(50) @map("min_sample_size")
   windowMinutes      Int       @default(15) @map("window_minutes")
   action             String    @default("pause") // pause, rollback
+  rollbackEnabled    Boolean?  @map("rollback_enabled")
+  rollbackConfig     Json?     @map("rollback_config")
   enabled            Boolean   @default(true)
   status             String    @default("armed") // armed, triggered, paused
   lastCheckedAt      DateTime? @map("last_checked_at") @db.Timestamptz

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '../lib/authContext.js';
 import { Input } from '../components/ui/Input.js';
@@ -9,11 +9,13 @@ import { SwitchyardMark } from '../components/ui/SwitchyardMark.js';
 export const SignupPage: React.FC = () => {
   const { signup } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const inviteToken = searchParams.get('inviteToken') || '';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [orgName, setOrgName] = useState('');
+  const [orgName, setOrgName] = useState(inviteToken ? 'Invited Workspace' : '');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -28,8 +30,8 @@ export const SignupPage: React.FC = () => {
     setError('');
 
     try {
-      await signup({ name, email, password, orgName });
-      navigate('/p/my-first-project/overview');
+      await signup({ name, email, password, orgName, ...(inviteToken ? { inviteToken } : {}) });
+      navigate(inviteToken ? '/team' : '/app');
     } catch (err: any) {
       setError(err.message || 'Failed to create account');
     } finally {

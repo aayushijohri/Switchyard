@@ -201,4 +201,63 @@ describe('React SDK Session Lifecycle & Context Correctness (sdk-react)', () => 
 
     session.destroy();
   });
+
+  it('Item F: Destroyed session refuses reuse, and refresh() during active polling preserves polling schedule', async () => {
+    vi.useFakeTimers();
+    try {
+      let fetchCalls = 0;
+      let abortSignals: AbortSignal[] = [];
+
+      global.fetch = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+        fetchCalls++;
+        if (init.signal) abortSignals.push(init.signal);
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({
+              ok: true,
+              status: 200,
+              json: async () => ({
+                version: fetchCalls,
+                flags: { 'poll-flag': { value: true, variant: 'true', reason: { kind: 'FALLTHROUGH' } } },
+              }),
+            });
+          }, 200);
+        });
+      });
+
+      const session = new SwitchyardBrowserSession({
+        clientKey: 'sy_cli_test',
+        baseUrl: 'http://localhost:4000',
+        context: { key: 'u1' },
+        pollIntervalMs: 1000,
+      });
+
+      session.start();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(fetchCalls).toBe(1);
+      expect(session.getSnapshot().isReady).toBe(true);
+
+      // Call manual refresh() BEFORE next poll timer fires -> polling MUST continue afterwards!
+      const manualRefresh = session.refresh();
+      await vi.advanceTimersByTimeAsync(200);
+      await manualRefresh;
+      expect(fetchCalls).toBe(2);
+
+      // Subsequent scheduled poll timer STILL fires automatically after pollIntervalMs!
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(fetchCalls).toBe(3);
+
+      // Destroying session aborts in-flight work and refuses future start()/refresh() reuse
+      session.destroy();
+      expect(session.isDestroyed()).toBe(true);
+
+      const callsAtDestroy = fetchCalls;
+      session.start();
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(fetchCalls).toBe(callsAtDestroy);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

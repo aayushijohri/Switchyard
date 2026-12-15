@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { prisma } from '../src/lib/db.js';
+import { cleanupTestOrgsAndUsers } from './helpers/cleanup.js';
 import { authService } from '../src/modules/auth/auth.service.js';
 import { flagsService } from '../src/modules/flags/flags.service.js';
 import { apiKeysService } from '../src/modules/apikeys/apikeys.service.js';
@@ -39,31 +40,7 @@ describe('Phase 1 — Core Correctness Regression Tests', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 
-    for (const orgId of createdOrgIds) {
-      const projects = await prisma.project.findMany({ where: { orgId } });
-      const projectIds = projects.map((p) => p.id);
-      const envs = await prisma.environment.findMany({ where: { projectId: { in: projectIds } } });
-      const envIds = envs.map((e) => e.id);
-      const flags = await prisma.flag.findMany({ where: { projectId: { in: projectIds } } });
-      const flagIds = flags.map((f) => f.id);
-      const configs = await prisma.flagEnvironmentConfig.findMany({ where: { flagId: { in: flagIds } } });
-      const configIds = configs.map((c) => c.id);
-
-      await prisma.flagConfigRevision.deleteMany({ where: { flagEnvConfigId: { in: configIds } } });
-      await prisma.auditLog.deleteMany({ where: { orgId } });
-      await prisma.apiKey.deleteMany({ where: { environmentId: { in: envIds } } });
-      await prisma.flagEnvironmentConfig.deleteMany({ where: { id: { in: configIds } } });
-      await prisma.flag.deleteMany({ where: { id: { in: flagIds } } });
-      await prisma.environment.deleteMany({ where: { id: { in: envIds } } });
-      await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
-      await prisma.membership.deleteMany({ where: { orgId } });
-      await prisma.organization.deleteMany({ where: { id: orgId } });
-    }
-
-    if (createdUserIds.length > 0) {
-      await prisma.refreshToken.deleteMany({ where: { userId: { in: createdUserIds } } });
-      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
-    }
+    await cleanupTestOrgsAndUsers(createdOrgIds, createdUserIds);
   });
 
   it('1-5. Every SDK-visible mutation (create, variant update, archive/unarchive, config update) increments snapshotVersion', async () => {

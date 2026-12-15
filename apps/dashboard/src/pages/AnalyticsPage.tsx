@@ -1,16 +1,18 @@
 import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { BarChart3 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Badge } from '../components/ui/Badge.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { StatStrip } from '../components/ui/StatStrip.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const AnalyticsPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
 
   const [envKey, setEnvKey] = useState('');
   const [flagKey, setFlagKey] = useState('');
@@ -18,16 +20,19 @@ export const AnalyticsPage: React.FC = () => {
 
   const { data: envsData } = useQuery({
     queryKey: ['environments', projectKey],
+    enabled: Boolean(projectKey),
     queryFn: () => apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/environments`),
   });
 
   const { data: flagsData } = useQuery({
     queryKey: ['flags', projectKey, 'all'],
+    enabled: Boolean(projectKey),
     queryFn: () => apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/flags?limit=100`),
   });
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['analytics', projectKey, envKey, flagKey, hours],
+    enabled: Boolean(projectKey),
     queryFn: () => {
       const qs = new URLSearchParams({ hours: String(hours) });
       if (envKey) qs.set('envKey', envKey);
@@ -110,6 +115,8 @@ export const AnalyticsPage: React.FC = () => {
         <div className="p-12 text-center text-xs font-mono text-text-3 bg-bg-1 border border-border rounded-lg">
           Loading evaluation telemetry...
         </div>
+      ) : isError ? (
+        <QueryErrorState title="Failed to load analytics data" error={error} onRetry={() => refetch()} />
       ) : !data?.hasData ? (
         <div className="bg-bg-1 border border-border rounded-lg">
           <EmptyState

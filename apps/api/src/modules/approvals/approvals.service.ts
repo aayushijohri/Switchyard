@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { prisma } from '../../lib/db.js';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/errors.js';
+import { ConflictError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
 import { parseLimitParam, parseUuidCursor } from '../../lib/pagination.js';
 import { auditService } from '../audit/audit.service.js';
 import { flagsService } from '../flags/flags.service.js';
@@ -292,6 +292,15 @@ export class ApprovalsService {
         throw new NotFoundError('Target flag environment configuration not found');
       }
 
+      if (configRow.version !== freshReq.baseVersion) {
+        throw new ConflictError(
+          `Approval request is stale (targets v${freshReq.baseVersion}, but current configuration is v${configRow.version})`,
+          'VERSION_CONFLICT',
+          configRow.version,
+          { version: configRow.version, enabled: configRow.enabled, config: configRow.config }
+        );
+      }
+
       const appliedConfig = await flagsService.commitConfigInTx({
         tx,
         orgId,
@@ -306,6 +315,7 @@ export class ApprovalsService {
         comment: `Approved change (${freshReq.comment || 'no comment'})${reviewComment ? ` — Reviewer: ${reviewComment}` : ''}`,
         reqId,
         auditAction: 'flag.config.updated',
+        approvalRequestId: requestId,
       });
 
       envIdToInvalidate = freshReq.environmentId;
@@ -375,13 +385,35 @@ export class ApprovalsService {
       throw new NotFoundError('Approval request not found');
     }
 
-    return await prisma.$transaction(async (tx) => {
+    let envIdToReject = '';
+    const txOutcome = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT id FROM approval_requests WHERE id = ${requestId}::uuid FOR UPDATE;`;
       const fresh = await tx.approvalRequest.findUniqueOrThrow({ where: { id: requestId } });
       if (fresh.status !== 'pending') {
-        throw new ConflictError(`Cannot reject approval request in status '${fresh.status}'`);
+        return { kind: 'already_terminal' as const, status: fresh.status };
       }
 
+      if (fresh.expiresAt && fresh.expiresAt < new Date()) {
+        await tx.approvalRequest.update({
+          where: { id: requestId },
+          data: { status: 'expired' },
+        });
+        await auditService.record(tx, {
+          orgId,
+          projectId: fresh.projectId,
+          environmentId: fresh.environmentId,
+          actorUserId: reviewerId,
+          action: 'approval.expired',
+          entityType: 'approval_request',
+          entityId: requestId,
+          before: { status: 'pending' },
+          after: { status: 'expired', expiredAt: new Date().toISOString() },
+          requestId: reqId,
+        });
+        return { kind: 'expired' as const };
+      }
+
+      envIdToReject = fresh.environmentId;
       const updated = await tx.approvalRequest.update({
         where: { id: requestId },
         data: {
@@ -406,8 +438,21 @@ export class ApprovalsService {
         requestId: reqId,
       });
 
-      return updated;
+      return { kind: 'rejected' as const, record: updated };
     });
+
+    if (txOutcome.kind === 'expired') {
+      throw new ConflictError('Approval request has expired', 'APPROVAL_EXPIRED');
+    }
+    if (txOutcome.kind === 'already_terminal') {
+      if (txOutcome.status === 'expired') {
+        throw new ConflictError('Approval request has expired', 'APPROVAL_EXPIRED');
+      }
+      throw new ConflictError(`Cannot reject approval request in status '${txOutcome.status}'`);
+    }
+
+    void envIdToReject;
+    return txOutcome.record;
   }
 
   public async cancelRequest(
@@ -430,7 +475,7 @@ export class ApprovalsService {
     }
 
     if (reqRecord.requesterId !== actorId && userRole !== 'owner') {
-      throw new ValidationError('Only the requester or an organization owner can cancel this request');
+      throw new ForbiddenError('Only the requester or an organization owner can cancel this request');
     }
 
     return await prisma.$transaction(async (tx) => {

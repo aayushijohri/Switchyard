@@ -7,9 +7,11 @@ export interface CachedSnapshotEntry {
 }
 
 export const SNAPSHOT_API_CACHE_TTL_MS = 2000;
+export const MAX_STALE_OUTAGE_MS = 10 * 60 * 1000; // 10 minutes max DB-outage stale fallback
 const MAX_CACHE_ENTRIES = 2000;
 
 let cacheTtlOverrideMs: number | null = null;
+let maxStaleOutageOverrideMs: number | null = null;
 
 export function getSnapshotCacheTtlMs(): number {
   return cacheTtlOverrideMs ?? SNAPSHOT_API_CACHE_TTL_MS;
@@ -17,6 +19,14 @@ export function getSnapshotCacheTtlMs(): number {
 
 export function setSnapshotCacheTtlForTest(ttlMs: number | null): void {
   cacheTtlOverrideMs = ttlMs;
+}
+
+export function getMaxStaleOutageMs(): number {
+  return maxStaleOutageOverrideMs ?? MAX_STALE_OUTAGE_MS;
+}
+
+export function setMaxStaleOutageForTest(ms: number | null): void {
+  maxStaleOutageOverrideMs = ms;
 }
 
 // Keyed by `${environmentId}:v${version}`
@@ -62,7 +72,13 @@ export function setLatestVersionCheck(environmentId: string, version: number, ch
 }
 
 export function getStaleFallbackSnapshot(environmentId: string): CachedSnapshotEntry | undefined {
-  return staleFallbackCache.get(environmentId);
+  const entry = staleFallbackCache.get(environmentId);
+  if (!entry) return undefined;
+  if (Date.now() - entry.builtAt > getMaxStaleOutageMs()) {
+    staleFallbackCache.delete(environmentId);
+    return undefined;
+  }
+  return entry;
 }
 
 export function setCachedSnapshot(environmentId: string, entry: CachedSnapshotEntry): void {

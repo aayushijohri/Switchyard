@@ -1,13 +1,18 @@
 import { Request, Response, NextFunction } from 'express';
 import { ForbiddenError, UnauthenticatedError } from './errors.js';
 
-export type Role = 'viewer' | 'editor' | 'owner';
+export type Role = 'viewer' | 'editor' | 'admin' | 'owner';
 
 const ROLE_RANK: Record<Role, number> = {
   viewer: 1,
   editor: 2,
-  owner: 3,
+  admin: 3,
+  owner: 4,
 };
+
+export function hasAdminOrOwnerRole(role: string | null | undefined): boolean {
+  return role === 'admin' || role === 'owner';
+}
 
 export function requireRole(minRole: Role) {
   return (req: Request, _res: Response, next: NextFunction): void => {

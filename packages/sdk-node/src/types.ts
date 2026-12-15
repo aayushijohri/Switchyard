@@ -4,6 +4,15 @@ export interface SwitchyardAnalyticsOptions {
   enabled?: boolean; // default false; emits aggregated counters (no PII) to POST /sdk/v1/events
   flushIntervalMs?: number; // min 5000, default 30000
   maxBatchSize?: number; // default 200
+  closeTimeoutMs?: number; // max drain timeout in close(), default 5000
+}
+
+export interface AnalyticsStats {
+  bufferedEvents: number;
+  queuedBatches: number;
+  deliveredBatches: number;
+  droppedBatches: number;
+  undeliveredEvents: number;
 }
 
 export interface SwitchyardClientOptions {

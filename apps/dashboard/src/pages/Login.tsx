@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { useAuth } from '../lib/authContext.js';
+import { sanitizeReturnToPath } from '../lib/navigation.js';
 import { Input } from '../components/ui/Input.js';
 import { Button } from '../components/ui/Button.js';
 import { SwitchyardMark } from '../components/ui/SwitchyardMark.js';
@@ -23,8 +24,8 @@ export const LoginPage: React.FC = () => {
 
     try {
       await login({ email, password });
-      const returnTo = searchParams.get('returnTo');
-      navigate(returnTo ? decodeURIComponent(returnTo) : '/p/my-first-project/overview');
+      const safeTarget = sanitizeReturnToPath(searchParams.get('returnTo'));
+      navigate(safeTarget);
     } catch (err: any) {
       setError(err.message || 'Incorrect email or password');
     } finally {

@@ -68,6 +68,7 @@ export interface FlagDefinition {
   salt: string;
   variants: FlagVariant[] | Record<string, unknown>;
   enabled: boolean;
+  clientVisible?: boolean;
   offVariant: string;
   fallthrough: ServeAction;
   rules: Rule[];

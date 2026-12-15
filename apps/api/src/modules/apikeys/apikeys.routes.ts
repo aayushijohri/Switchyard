@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../../lib/auth-middleware.js';
+import { parseUuidParam } from '../../lib/params.js';
 import { requireRole } from '../../lib/rbac.js';
 import { apiKeysService } from './apikeys.service.js';
 
@@ -11,7 +12,11 @@ apiKeysRouter.use(requireAuth);
 apiKeysRouter.get('/', requireRole('editor'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { projectKey, envKey } = req.params;
-    const result = await apiKeysService.listKeys(req.orgId!, projectKey!, envKey!);
+    const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+    const result = await apiKeysService.listKeys(req.orgId!, projectKey!, envKey!, {
+      cursor,
+      limit: req.query.limit,
+    });
     res.json(result);
   } catch (err) {
     next(err);
@@ -43,12 +48,13 @@ apiKeysRouter.post('/', requireRole('editor'), async (req: Request, res: Respons
 
 apiKeysRouter.post('/:id/revoke', requireRole('editor'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { projectKey, envKey, id } = req.params;
+    const { projectKey, envKey } = req.params;
+    const id = parseUuidParam(req.params.id, 'id');
     const result = await apiKeysService.revokeKey(
       req.orgId!,
       projectKey!,
       envKey!,
-      id!,
+      id,
       req.userId!,
       req.id
     );

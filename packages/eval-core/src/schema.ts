@@ -39,6 +39,83 @@ function hasSafePath(path: string): boolean {
   return path.split('.').every((seg) => seg.length > 0 && !FORBIDDEN_PATH_SEGMENTS.has(seg));
 }
 
+function validateTypedClauseValues(
+  clause: { operator: string; values: unknown[] },
+  ctx: z.RefinementCtx
+): void {
+  const op = clause.operator;
+  const vals = clause.values;
+
+  if (op === 'exists') {
+    if (vals.length > 1 || (vals.length === 1 && typeof vals[0] !== 'boolean')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'exists operator accepts empty values or a single boolean',
+        path: ['values'],
+      });
+    }
+    return;
+  }
+
+  if (vals.length === 0) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Values cannot be empty for this operator',
+      path: ['values'],
+    });
+    return;
+  }
+
+  if (op === 'segmentMatch' || op === 'segmentNotMatch') {
+    if (!vals.every((v) => typeof v === 'string' && v.length > 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Segment operators require non-empty string segment keys',
+        path: ['values'],
+      });
+    }
+    return;
+  }
+
+  if (op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte') {
+    if (!vals.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Numeric operator '${op}' requires finite number target values`,
+        path: ['values'],
+      });
+    }
+    return;
+  }
+
+  if (op === 'contains' || op === 'startsWith' || op === 'endsWith') {
+    if (!vals.every((v) => typeof v === 'string')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `String operator '${op}' requires string target values`,
+        path: ['values'],
+      });
+    }
+    return;
+  }
+
+  if (op === 'eq' || op === 'neq' || op === 'in' || op === 'notIn') {
+    const validScalar = vals.every(
+      (v) =>
+        typeof v === 'string' ||
+        typeof v === 'boolean' ||
+        (typeof v === 'number' && Number.isFinite(v))
+    );
+    if (!validScalar) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Operator '${op}' requires typed string, boolean, or finite number values`,
+        path: ['values'],
+      });
+    }
+  }
+}
+
 export const ClauseSchema = z
   .object({
     attribute: z
@@ -48,16 +125,7 @@ export const ClauseSchema = z
     operator: OperatorSchema,
     values: z.array(z.unknown()).max(100, 'Max 100 values allowed per clause'),
   })
-  .refine(
-    (clause) => {
-      if (clause.operator === 'exists') return true;
-      if (clause.operator === 'segmentMatch' || clause.operator === 'segmentNotMatch') {
-        return clause.values.length > 0 && clause.values.every((v) => typeof v === 'string' && v.length > 0);
-      }
-      return clause.values.length > 0;
-    },
-    { message: 'Values cannot be empty (and segment operators require string segment keys)', path: ['values'] }
-  );
+  .superRefine(validateTypedClauseValues);
 
 // Segment clauses may NOT reference other segments (prevents cycles at schema boundary)
 export const SegmentClauseSchema = z
@@ -69,13 +137,7 @@ export const SegmentClauseSchema = z
     operator: AttributeOperatorSchema,
     values: z.array(z.unknown()).max(100, 'Max 100 values allowed per clause'),
   })
-  .refine(
-    (clause) => {
-      if (clause.operator === 'exists') return true;
-      return clause.values.length > 0;
-    },
-    { message: 'Values cannot be empty for this operator', path: ['values'] }
-  );
+  .superRefine(validateTypedClauseValues);
 
 export const SegmentRuleSchema = z.object({
   id: z.string().min(1),
@@ -145,6 +207,84 @@ export const FlagVariantSchema = z.object({
 
 export const FlagKindSchema = z.enum(['boolean', 'string', 'number', 'json']);
 
+/**
+ * Validates that variant keys and values strictly conform to the flag's declared `kind`.
+ * Shared by flag creation (CreateFlagSchema) and flag variant updates (FlagsService.updateFlag).
+ */
+export function getVariantValidationIssues(
+  kind: z.infer<typeof FlagKindSchema>,
+  variants: Array<{ key: string; value?: unknown }>
+): Array<{ message: string; path: (string | number)[] }> {
+  const issues: Array<{ message: string; path: (string | number)[] }> = [];
+
+  if (kind === 'boolean') {
+    const keys = variants.map((v) => v.key);
+    if (keys.length !== 2 || !keys.includes('true') || !keys.includes('false')) {
+      issues.push({
+        message: 'Boolean flags must have exactly true and false variants',
+        path: ['variants'],
+      });
+    }
+    variants.forEach((v, idx) => {
+      if (typeof v.value !== 'boolean') {
+        issues.push({
+          message: `Boolean flag variant '${v.key}' must have a boolean value`,
+          path: ['variants', idx, 'value'],
+        });
+      } else if ((v.key === 'true' && v.value !== true) || (v.key === 'false' && v.value !== false)) {
+        issues.push({
+          message: `Boolean flag variant '${v.key}' must have value ${v.key}`,
+          path: ['variants', idx, 'value'],
+        });
+      }
+    });
+    return issues;
+  }
+
+  if (variants.length < 2 || variants.length > 20) {
+    issues.push({
+      message: 'Non-boolean flags must have between 2 and 20 variants',
+      path: ['variants'],
+    });
+  }
+
+  const seenKeys = new Set<string>();
+  variants.forEach((v, idx) => {
+    if (seenKeys.has(v.key)) {
+      issues.push({
+        message: `Duplicate variant key: ${v.key}`,
+        path: ['variants', idx, 'key'],
+      });
+    }
+    seenKeys.add(v.key);
+
+    if (kind === 'number') {
+      if (typeof v.value !== 'number' || !Number.isFinite(v.value)) {
+        issues.push({
+          message: `Number flag variant '${v.key}' must have a finite number value`,
+          path: ['variants', idx, 'value'],
+        });
+      }
+    } else if (kind === 'string') {
+      if (typeof v.value !== 'string') {
+        issues.push({
+          message: `String flag variant '${v.key}' must have a string value`,
+          path: ['variants', idx, 'value'],
+        });
+      }
+    } else if (kind === 'json') {
+      if (v.value === undefined) {
+        issues.push({
+          message: `JSON flag variant '${v.key}' must define a valid JSON value`,
+          path: ['variants', idx, 'value'],
+        });
+      }
+    }
+  });
+
+  return issues;
+}
+
 export const CreateFlagSchema = z
   .object({
     key: z
@@ -155,36 +295,16 @@ export const CreateFlagSchema = z
     kind: FlagKindSchema,
     variants: z.array(FlagVariantSchema),
     tags: z.array(z.string()).optional().default([]),
+    clientVisible: z.boolean().optional(),
   })
   .superRefine((data, ctx) => {
-    if (data.kind === 'boolean') {
-      const keys = data.variants.map((v) => v.key);
-      if (keys.length !== 2 || !keys.includes('true') || !keys.includes('false')) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Boolean flags must have exactly true and false variants',
-          path: ['variants'],
-        });
-      }
-    } else {
-      if (data.variants.length < 2 || data.variants.length > 20) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Non-boolean flags must have between 2 and 20 variants',
-          path: ['variants'],
-        });
-      }
-      const keys = new Set();
-      for (const v of data.variants) {
-        if (keys.has(v.key)) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: `Duplicate variant key: ${v.key}`,
-            path: ['variants'],
-          });
-        }
-        keys.add(v.key);
-      }
+    const issues = getVariantValidationIssues(data.kind, data.variants);
+    for (const issue of issues) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: issue.message,
+        path: issue.path,
+      });
     }
   });
 

@@ -1,5 +1,6 @@
 import { prisma } from '../../lib/db.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../lib/errors.js';
+import { parseLimitParam, parseUuidCursor } from '../../lib/pagination.js';
 import { auditService } from '../audit/audit.service.js';
 import { invalidateSnapshotCache } from '../sdk/snapshotCache.js';
 
@@ -15,7 +16,10 @@ export interface CreateEnvironmentInput {
 }
 
 export class ProjectsService {
-  public async listProjects(orgId: string) {
+  public async listProjects(orgId: string, options?: { cursor?: string; limit?: unknown }) {
+    const limit = parseLimitParam(options?.limit, 50, 100);
+    const cursorId = parseUuidCursor(options?.cursor);
+
     const projects = await prisma.project.findMany({
       where: { orgId, archivedAt: null },
       include: {
@@ -29,11 +33,17 @@ export class ProjectsService {
           select: { key: true, name: true, color: true },
         },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      ...(cursorId && { cursor: { id: cursorId }, skip: 1 }),
     });
 
+    const hasMore = projects.length > limit;
+    const sliced = hasMore ? projects.slice(0, limit) : projects;
+    const nextCursor = hasMore && sliced.length > 0 ? sliced[sliced.length - 1]!.id : null;
+
     return {
-      items: projects.map((p) => ({
+      items: sliced.map((p) => ({
         id: p.id,
         key: p.key,
         name: p.name,
@@ -42,6 +52,7 @@ export class ProjectsService {
         environments: p.environments,
         createdAt: p.createdAt.toISOString(),
       })),
+      nextCursor,
     };
   }
 
@@ -323,11 +334,38 @@ export class ProjectsService {
     }
 
     await prisma.$transaction(async (tx) => {
-      // Revoke all API keys for this environment
-      await tx.apiKey.updateMany({
-        where: { environmentId: env.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+      await tx.$executeRaw`SELECT id FROM environments WHERE id = ${env.id}::uuid FOR UPDATE;`;
+
+      const [
+        apiKeyCount,
+        scheduleCount,
+        approvalCount,
+        guardrailCount,
+        evalCount,
+        telemetryCount,
+      ] = await Promise.all([
+        tx.apiKey.count({ where: { environmentId: env.id } }),
+        tx.scheduledChange.count({ where: { environmentId: env.id } }),
+        tx.approvalRequest.count({ where: { environmentId: env.id } }),
+        tx.rolloutGuardrail.count({ where: { environmentId: env.id } }),
+        tx.evaluationCount.count({ where: { environmentId: env.id } }),
+        tx.telemetrySample.count({ where: { environmentId: env.id } }),
+      ]);
+
+      const blocking: string[] = [];
+      if (apiKeyCount > 0) blocking.push(`${apiKeyCount} API key(s)`);
+      if (scheduleCount > 0) blocking.push(`${scheduleCount} scheduled change(s)`);
+      if (approvalCount > 0) blocking.push(`${approvalCount} approval request(s)`);
+      if (guardrailCount > 0) blocking.push(`${guardrailCount} guardrail(s)`);
+      if (evalCount > 0) blocking.push(`${evalCount} evaluation record(s)`);
+      if (telemetryCount > 0) blocking.push(`${telemetryCount} telemetry sample(s)`);
+
+      if (blocking.length > 0) {
+        throw new ConflictError(
+          `Cannot delete environment '${envKey}' while dependent records exist: ${blocking.join(', ')}`,
+          'ENVIRONMENT_HAS_DEPENDENCIES'
+        );
+      }
 
       // Delete configs & revisions cascading
       await tx.flagEnvironmentConfig.deleteMany({

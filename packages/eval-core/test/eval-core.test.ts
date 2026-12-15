@@ -3,7 +3,12 @@ import { bucket } from '../src/bucket.js';
 import { matchClause, getAttributeValue } from '../src/clauses.js';
 import { evaluate, evaluateSegment, resolveRollout } from '../src/evaluate.js';
 import { FlagDefinition, SegmentDefinition } from '../src/types.js';
-import { FlagEnvironmentConfigSchema, SegmentInputSchema } from '../src/schema.js';
+import {
+  ClauseSchema,
+  CreateFlagSchema,
+  FlagEnvironmentConfigSchema,
+  SegmentInputSchema,
+} from '../src/schema.js';
 
 describe('Deterministic Bucketing (bucket.ts)', () => {
   it('1. Same (salt, key) always returns identical bucket (determinism across 1000 runs)', () => {
@@ -663,5 +668,174 @@ describe('Evaluation Engine (evaluate.ts)', () => {
       rules: [{ id: 'r1', clauses: [{ attribute: 'segment', operator: 'segmentMatch', values: ['other'] }] }],
     });
     expect(cyclicAttempt.success).toBe(false);
+  });
+
+  it('P. Multi-variant HRW rollout stability: accurate proportions, 2-variant strict monotonicity, order invariance, and minimal 3-variant churn', () => {
+    const N = 10000;
+    const salt = 'multi-var-hrw-salt';
+
+    // 2-variant strict monotonicity: 25% -> 50% keeps 100% of initially included users
+    const two25 = [
+      { variant: 'true', weight: 2500 },
+      { variant: 'false', weight: 7500 },
+    ];
+    const two50 = [
+      { variant: 'true', weight: 5000 },
+      { variant: 'false', weight: 5000 },
+    ];
+    let retainedTrue = 0;
+    let totalTrue25 = 0;
+    for (let i = 0; i < N; i++) {
+      const k = `cohort-u-${i}`;
+      const a = resolveRollout(two25, salt, k);
+      const b = resolveRollout(two50, salt, k);
+      if (a === 'true') {
+        totalTrue25++;
+        if (b === 'true') retainedTrue++;
+      }
+    }
+    expect(totalTrue25).toBeGreaterThan(2300);
+    expect(totalTrue25).toBeLessThan(2700);
+    expect(retainedTrue).toBe(totalTrue25);
+
+    // 3-variant rollout across 10,000 fixed users: A=20%, B=30%, C=50% -> A=40%, B=30%, C=30%
+    const v1 = [
+      { variant: 'control', weight: 2000 },
+      { variant: 'variant-b', weight: 3000 },
+      { variant: 'variant-c', weight: 5000 },
+    ];
+    const v2 = [
+      { variant: 'control', weight: 4000 },
+      { variant: 'variant-b', weight: 3000 },
+      { variant: 'variant-c', weight: 3000 },
+    ];
+    const v2Reordered = [
+      { variant: 'variant-c', weight: 3000 },
+      { variant: 'variant-b', weight: 3000 },
+      { variant: 'control', weight: 4000 },
+    ];
+
+    const counts1: Record<string, number> = { control: 0, 'variant-b': 0, 'variant-c': 0 };
+    const counts2: Record<string, number> = { control: 0, 'variant-b': 0, 'variant-c': 0 };
+    let bToCSwaps = 0;
+    let retainedB = 0;
+    let totalB1 = 0;
+    let controlLost = 0;
+    let totalChanged = 0;
+
+    for (let i = 0; i < N; i++) {
+      const k = `mv-user-${i}`;
+      const r1 = resolveRollout(v1, salt, k);
+      const r2 = resolveRollout(v2, salt, k);
+      const r2Order = resolveRollout(v2Reordered, salt, k);
+      expect(r2Order).toBe(r2); // Strict order invariance!
+
+      counts1[r1] = (counts1[r1] || 0) + 1;
+      counts2[r2] = (counts2[r2] || 0) + 1;
+
+      if (r1 !== r2) totalChanged++;
+      if (r1 === 'control' && r2 !== 'control') controlLost++;
+      if (r1 === 'variant-b') {
+        totalB1++;
+        if (r2 === 'variant-b') retainedB++;
+        if (r2 === 'variant-c') bToCSwaps++;
+      }
+    }
+
+    expect(counts1.control).toBeGreaterThan(1850);
+    expect(counts1.control).toBeLessThan(2150);
+    expect(counts1['variant-b']).toBeGreaterThan(2850);
+    expect(counts1['variant-b']).toBeLessThan(3150);
+    expect(counts1['variant-c']).toBeGreaterThan(4850);
+    expect(counts1['variant-c']).toBeLessThan(5150);
+
+    expect(counts2.control).toBeGreaterThan(3850);
+    expect(counts2.control).toBeLessThan(4150);
+    expect(counts2['variant-b']).toBeGreaterThan(2850);
+    expect(counts2['variant-b']).toBeLessThan(3150);
+
+    // Growing control (20% -> 40%) loses 0 control users, causes 0 B->C swaps,
+    // and retains >78% of unrelated variant-b (vs cumulative intervals retaining only 33%)!
+    expect(controlLost).toBe(0);
+    expect(bToCSwaps).toBe(0);
+    expect(retainedB / totalB1).toBeGreaterThan(0.78);
+    expect(totalChanged).toBeLessThan(2800);
+  });
+
+  it('Q. Typed targeting preserves JSON types end-to-end without string coercion or comma splitting', () => {
+    expect(matchClause({ attribute: 'age', operator: 'eq', values: [30] }, { age: 30 })).toBe(true);
+    expect(matchClause({ attribute: 'age', operator: 'eq', values: [30] }, { age: '30' })).toBe(false);
+    expect(matchClause({ attribute: 'age', operator: 'eq', values: ['30'] }, { age: 30 })).toBe(false);
+
+    // Numeric comparison never coerces strings into numbers
+    expect(matchClause({ attribute: 'age', operator: 'gt', values: [25] }, { age: 30 })).toBe(true);
+    expect(matchClause({ attribute: 'age', operator: 'gt', values: ['25' as any] }, { age: 30 })).toBe(false);
+
+    // Strict boolean identity
+    expect(matchClause({ attribute: 'beta', operator: 'eq', values: [true] }, { beta: true })).toBe(true);
+    expect(matchClause({ attribute: 'beta', operator: 'eq', values: [true] }, { beta: 'true' })).toBe(false);
+    expect(matchClause({ attribute: 'beta', operator: 'eq', values: [true] }, { beta: 1 })).toBe(false);
+
+    // Literal commas in string values are preserved intact (not split)
+    expect(matchClause({ attribute: 'plan', operator: 'eq', values: ['pro,vip'] }, { plan: 'pro,vip' })).toBe(true);
+    expect(matchClause({ attribute: 'plan', operator: 'in', values: ['pro,vip'] }, { plan: 'pro' })).toBe(false);
+
+    // Schema rejects string targets on numeric operators and allows properly typed multi-values
+    expect(
+      ClauseSchema.safeParse({ attribute: 'age', operator: 'gt', values: ['25'] }).success
+    ).toBe(false);
+    expect(
+      ClauseSchema.safeParse({ attribute: 'tier', operator: 'in', values: [10, 20, 'vip', true] }).success
+    ).toBe(true);
+  });
+
+  it('R. Variant schema strictly enforces values matching flag kind', () => {
+    expect(
+      CreateFlagSchema.safeParse({
+        key: 'bad-bool',
+        name: 'Bad Bool',
+        kind: 'boolean',
+        variants: [
+          { key: 'true', value: 'yes' },
+          { key: 'false', value: false },
+        ],
+      }).success
+    ).toBe(false);
+
+    expect(
+      CreateFlagSchema.safeParse({
+        key: 'bad-num',
+        name: 'Bad Num',
+        kind: 'number',
+        variants: [
+          { key: 'low', value: '10' },
+          { key: 'high', value: 50 },
+        ],
+      }).success
+    ).toBe(false);
+
+    expect(
+      CreateFlagSchema.safeParse({
+        key: 'bad-str',
+        name: 'Bad Str',
+        kind: 'string',
+        variants: [
+          { key: 'a', value: 123 },
+          { key: 'b', value: 'ok' },
+        ],
+      }).success
+    ).toBe(false);
+
+    expect(
+      CreateFlagSchema.safeParse({
+        key: 'good-json',
+        name: 'Good JSON',
+        kind: 'json',
+        variants: [
+          { key: 'none', value: null },
+          { key: 'cfg', value: { fee: 10 } },
+        ],
+      }).success
+    ).toBe(true);
   });
 });

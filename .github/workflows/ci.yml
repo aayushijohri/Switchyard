@@ -51,14 +51,29 @@ jobs:
       - name: Run Database Migrations
         run: npm run --workspace=@switchyard/api prisma:deploy
 
+      - name: Build Shared Packages
+        run: npm run build:packages
+
       - name: Run ESLint
         run: npm run lint
 
       - name: Run Strict Typechecks
         run: npm run typecheck
 
-      - name: Run Test Suites
-        run: npm test
+      - name: Run Unit Test Suites
+        run: npm run test:unit
+
+      - name: Run PostgreSQL Integration Test Suites
+        run: npm run test:integration
 
       - name: Build All Workspaces
         run: npm run build
+
+      - name: Run Built Server Verification Tests
+        run: npm run test:built
+
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+
+      - name: Run Playwright E2E Suite
+        run: npm run test:e2e

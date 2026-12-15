@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Clock, Plus, Ban, Edit3, AlertTriangle } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { formatInTimezone, utcIsoToWallInput, zonedWallTimeToUtcIso } from '../lib/timezone.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -10,6 +11,7 @@ import { Modal } from '../components/ui/Modal.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 const TIMEZONES = [
   'UTC',
@@ -24,7 +26,7 @@ const TIMEZONES = [
 ];
 
 export const SchedulesPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const queryClient = useQueryClient();
 
   const browserTz = useMemo(() => {
@@ -54,11 +56,15 @@ export const SchedulesPage: React.FC = () => {
   const {
     data,
     isLoading,
+    isError,
+    error,
+    refetch,
     hasNextPage,
     fetchNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery({
     queryKey: ['schedules', 'paged', projectKey, statusFilter],
+    enabled: Boolean(projectKey),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ limit: '20' });
@@ -270,6 +276,10 @@ export const SchedulesPage: React.FC = () => {
       <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
           <div className="p-10 text-center text-xs font-mono text-text-3">Loading scheduled changes...</div>
+        ) : isError ? (
+          <div className="p-4">
+            <QueryErrorState title="Failed to load scheduled changes" error={error} onRetry={() => refetch()} />
+          </div>
         ) : schedules.length === 0 ? (
           <EmptyState
             icon={<Clock size={16} />}

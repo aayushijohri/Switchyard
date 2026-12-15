@@ -98,6 +98,7 @@ export class SnapshotService {
             salt: flag.salt,
             variants: flag.variants as FlagDefinition['variants'],
             enabled: configRow.enabled,
+            clientVisible: flag.clientVisible,
             offVariant: validatedConfig.offVariant,
             rules: validatedConfig.rules as FlagDefinition['rules'],
             fallthrough: validatedConfig.fallthrough as FlagDefinition['fallthrough'],
@@ -154,18 +155,25 @@ export class SnapshotService {
     environmentId: string,
     context: Record<string, unknown>,
     requestedFlags?: string[],
-    recordAnalytics = true
+    recordAnalytics = true,
+    options?: { onlyClientVisible?: boolean; staleFromAuth?: boolean }
   ) {
     const { entry, isStale } = await this.getSnapshot(environmentId);
+    const effectiveStale = isStale || Boolean(options?.staleFromAuth);
     const parsedPayload = JSON.parse(entry.body) as {
       version: number;
       flags: Record<string, FlagDefinition>;
       segments?: Record<string, SegmentDefinition>;
     };
 
+    const visibleFlagKeys = Object.keys(parsedPayload.flags).filter((k) => {
+      const flag = parsedPayload.flags[k];
+      return !options?.onlyClientVisible || flag?.clientVisible !== false;
+    });
+
     const results: Record<string, { value: unknown; variant: string; reason: unknown }> = {};
     const flagsToEval =
-      requestedFlags && requestedFlags.length > 0 ? requestedFlags : Object.keys(parsedPayload.flags);
+      requestedFlags && requestedFlags.length > 0 ? requestedFlags : visibleFlagKeys;
 
     const analyticsEvents: Array<{
       flagKey: string;
@@ -176,7 +184,7 @@ export class SnapshotService {
 
     for (const flagKey of flagsToEval) {
       const flag = parsedPayload.flags[flagKey];
-      if (!flag) {
+      if (!flag || (options?.onlyClientVisible && flag.clientVisible === false)) {
         results[flagKey] = {
           value: false,
           variant: '',
@@ -200,7 +208,7 @@ export class SnapshotService {
       }
     }
 
-    if (recordAnalytics && analyticsEvents.length > 0 && !isStale) {
+    if (recordAnalytics && analyticsEvents.length > 0 && !effectiveStale) {
       // Best-effort recording of genuine remote evaluation counts (never fails client evaluation)
       analyticsService.recordRemoteEvaluations(environmentId, analyticsEvents).catch((err) => {
         logger.warn({ err, environmentId }, 'Failed to record remote evaluation analytics');
@@ -209,7 +217,7 @@ export class SnapshotService {
 
     return {
       version: parsedPayload.version,
-      stale: isStale,
+      stale: effectiveStale,
       flags: results,
     };
   }

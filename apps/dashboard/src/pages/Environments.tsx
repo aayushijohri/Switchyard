@@ -1,18 +1,20 @@
 import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Plus, Key, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../lib/authContext.js';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Modal } from '../components/ui/Modal.js';
 import { Input } from '../components/ui/Input.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const EnvironmentsPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const { role } = useAuth();
   const queryClient = useQueryClient();
   const isOwner = role === 'owner';
@@ -25,8 +27,9 @@ export const EnvironmentsPage: React.FC = () => {
   const [error, setError] = useState('');
   const [banner, setBanner] = useState<{ type: 'error' | 'success'; msg: string } | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error: queryError, refetch } = useQuery({
     queryKey: ['environments', projectKey],
+    enabled: Boolean(projectKey),
     queryFn: () => apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/environments`),
   });
 
@@ -99,6 +102,10 @@ export const EnvironmentsPage: React.FC = () => {
       <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
           <div className="p-8 text-center text-xs font-mono text-text-3">Loading environments...</div>
+        ) : isError ? (
+          <div className="p-4">
+            <QueryErrorState title="Failed to load environments" error={queryError} onRetry={() => refetch()} />
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">

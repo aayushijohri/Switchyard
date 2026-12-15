@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { prisma } from '../../lib/db.js';
-import { ConflictError, UnauthenticatedError } from '../../lib/errors.js';
+import { ConflictError, UnauthenticatedError, ValidationError } from '../../lib/errors.js';
 import {
   comparePassword,
+  DUMMY_BCRYPT_HASH,
   generateRefreshTokenString,
   hashPassword,
   hashRefreshToken,
@@ -14,12 +15,16 @@ export interface SignupInput {
   email: string;
   password: string;
   orgName: string;
+  inviteToken?: string;
 }
 
 export interface LoginInput {
   email: string;
   password: string;
+  orgId?: string;
 }
+
+export const REFRESH_GRACE_WINDOW_SECONDS = 10;
 
 export class AuthService {
   public async signup(input: SignupInput) {
@@ -33,6 +38,61 @@ export class AuthService {
     }
 
     const passwordHash = await hashPassword(input.password);
+
+    if (input.inviteToken) {
+      const tokenHash = createHash('sha256').update(input.inviteToken).digest('hex');
+      const refreshTokenPlain = generateRefreshTokenString();
+      const refreshTokenHash = hashRefreshToken(refreshTokenPlain);
+      const familyId = randomUUID();
+      const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+      const inviteOutcome = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT id FROM org_invitations WHERE token_hash = ${tokenHash} FOR UPDATE;`;
+        const invite = await tx.organizationInvitation.findUnique({
+          where: { tokenHash },
+          include: { organization: true },
+        });
+        if (!invite || invite.revokedAt || invite.acceptedAt || invite.expiresAt < new Date()) {
+          throw new ValidationError('Invitation is invalid, revoked, or expired');
+        }
+        if (invite.email.toLowerCase() !== email) {
+          throw new ValidationError('Invitation email does not match signup email');
+        }
+
+        const user = await tx.user.create({
+          data: { name: input.name.trim(), email, passwordHash },
+        });
+        await tx.membership.create({
+          data: { userId: user.id, orgId: invite.orgId, role: invite.role },
+        });
+        await tx.organizationInvitation.update({
+          where: { id: invite.id },
+          data: { acceptedAt: new Date() },
+        });
+        await tx.refreshToken.create({
+          data: { userId: user.id, tokenHash: refreshTokenHash, familyId, expiresAt: refreshExpiresAt },
+        });
+        return { user, organization: invite.organization, role: invite.role };
+      });
+
+      const accessToken = signAccessToken({
+        sub: inviteOutcome.user.id,
+        org: inviteOutcome.organization.id,
+        role: inviteOutcome.role,
+      });
+      return {
+        user: { id: inviteOutcome.user.id, name: inviteOutcome.user.name, email: inviteOutcome.user.email },
+        organization: {
+          id: inviteOutcome.organization.id,
+          name: inviteOutcome.organization.name,
+          slug: inviteOutcome.organization.slug,
+        },
+        role: inviteOutcome.role,
+        accessToken,
+        refreshToken: refreshTokenPlain,
+      };
+    }
+
     const slugBase =
       input.orgName
         .toLowerCase()
@@ -129,12 +189,13 @@ export class AuthService {
         memberships: {
           include: { organization: true },
           orderBy: { createdAt: 'asc' },
-          take: 1,
         },
       },
     });
 
     if (!user) {
+      // Constant-time mitigation against user email timing enumeration
+      await comparePassword(input.password, DUMMY_BCRYPT_HASH);
       throw new UnauthenticatedError('Incorrect email or password');
     }
 
@@ -143,9 +204,11 @@ export class AuthService {
       throw new UnauthenticatedError('Incorrect email or password');
     }
 
-    const membership = user.memberships[0];
+    const membership = input.orgId
+      ? user.memberships.find((m) => m.orgId === input.orgId)
+      : user.memberships[0];
     if (!membership) {
-      throw new UnauthenticatedError('User has no organization memberships');
+      throw new UnauthenticatedError('Incorrect email or password');
     }
 
     const refreshTokenPlain = generateRefreshTokenString();
@@ -187,7 +250,9 @@ export class AuthService {
 
   /**
    * Atomically rotates a refresh token using conditional UPDATE ... WHERE revoked_at IS NULL RETURNING *.
-   * Prevents concurrent refresh races: only one caller can consume a token; reuse revokes the whole family.
+   * Allows a single bounded concurrent-tab grace rotation within REFRESH_GRACE_WINDOW_SECONDS (10s)
+   * when `replaced_by_token_hash IS NOT NULL` and `grace_used = false`, preventing simultaneous browser
+   * tabs from revoking valid sessions while detecting and revoking genuine token replay attacks.
    */
   public async refresh(refreshTokenPlain: string) {
     if (!refreshTokenPlain) {
@@ -204,38 +269,69 @@ export class AuthService {
         Array<{ id: string; user_id: string; family_id: string; expires_at: Date }>
       >`
         UPDATE refresh_tokens
-        SET revoked_at = NOW()
+        SET revoked_at = NOW(),
+            replaced_by_token_hash = ${nextTokenHash}
         WHERE token_hash = ${tokenHash} AND revoked_at IS NULL
         RETURNING id, user_id, family_id, expires_at;
       `;
 
-      if (consumed.length === 0) {
+      let rotatedRow: { id: string; user_id: string; family_id: string; expires_at: Date } | null =
+        consumed[0] ?? null;
+
+      if (!rotatedRow) {
         const existing = await tx.refreshToken.findUnique({
           where: { tokenHash },
-          select: { id: true, familyId: true, revokedAt: true },
+          select: { id: true, familyId: true, revokedAt: true, replacedByTokenHash: true, graceUsed: true },
         });
 
         if (!existing) {
           return { status: 'invalid' as const };
         }
 
-        // Token was already revoked (either previously or by a concurrent winning request):
-        // revoke the entire token family to contain potential token theft.
-        await tx.refreshToken.updateMany({
-          where: { familyId: existing.familyId, revokedAt: null },
-          data: { revokedAt: new Date() },
+        // Check whether family already suffered a logout or replay revocation
+        const familyCompromised = await tx.refreshToken.findFirst({
+          where: {
+            familyId: existing.familyId,
+            revokedAt: { not: null },
+            replacedByTokenHash: null,
+          },
+          select: { id: true },
         });
 
-        return { status: 'reused' as const };
+        if (!familyCompromised) {
+          const graceClaimed = await tx.$queryRaw<
+            Array<{ id: string; user_id: string; family_id: string; expires_at: Date }>
+          >`
+            UPDATE refresh_tokens
+            SET grace_used = true
+            WHERE token_hash = ${tokenHash}
+              AND grace_used = false
+              AND replaced_by_token_hash IS NOT NULL
+              AND revoked_at >= NOW() - (${REFRESH_GRACE_WINDOW_SECONDS} * INTERVAL '1 second')
+              AND expires_at > NOW()
+            RETURNING id, user_id, family_id, expires_at;
+          `;
+          if (graceClaimed.length > 0) {
+            rotatedRow = graceClaimed[0]!;
+          }
+        }
+
+        if (!rotatedRow) {
+          // Genuine replay after grace / 3rd replay / logged-out family: revoke entire token family!
+          await tx.refreshToken.updateMany({
+            where: { familyId: existing.familyId },
+            data: { revokedAt: new Date(), replacedByTokenHash: null },
+          });
+          return { status: 'reused' as const };
+        }
       }
 
-      const row = consumed[0]!;
-      if (row.expires_at < new Date()) {
+      if (rotatedRow.expires_at < new Date()) {
         return { status: 'expired' as const };
       }
 
       const membership = await tx.membership.findFirst({
-        where: { userId: row.user_id },
+        where: { userId: rotatedRow.user_id },
         orderBy: { createdAt: 'asc' },
       });
 
@@ -245,16 +341,16 @@ export class AuthService {
 
       await tx.refreshToken.create({
         data: {
-          userId: row.user_id,
+          userId: rotatedRow.user_id,
           tokenHash: nextTokenHash,
-          familyId: row.family_id,
+          familyId: rotatedRow.family_id,
           expiresAt: nextExpiresAt,
         },
       });
 
       return {
         status: 'rotated' as const,
-        userId: row.user_id,
+        userId: rotatedRow.user_id,
         orgId: membership.orgId,
         role: membership.role,
       };

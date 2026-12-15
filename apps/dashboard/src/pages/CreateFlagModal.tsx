@@ -23,6 +23,7 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
   const [key, setKey] = useState('');
   const [description, setDescription] = useState('');
   const [kind, setKind] = useState<'boolean' | 'string' | 'number' | 'json'>('boolean');
+  const [clientVisible, setClientVisible] = useState(false);
   const [tags, setTags] = useState('checkout, web');
   const [variants, setVariants] = useState<Array<{ key: string; value: string }>>([
     { key: 'control', value: 'baseline' },
@@ -95,6 +96,7 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
           key: key.trim(),
           description: description.trim() || undefined,
           kind,
+          clientVisible,
           variants: parsedVariants,
           tags: tagList,
         }),
@@ -215,6 +217,21 @@ export const CreateFlagModal: React.FC<CreateFlagModalProps> = ({
             </div>
           </div>
         )}
+
+        <label className="flex items-start gap-2.5 p-3 rounded-md bg-bg-2 border border-border cursor-pointer">
+          <input
+            type="checkbox"
+            checked={clientVisible}
+            onChange={(e) => setClientVisible(e.target.checked)}
+            className="mt-0.5 accent-accent"
+          />
+          <span className="text-xs leading-normal">
+            <strong className="text-text-1 block">Expose to browser client SDK keys</strong>
+            <span className="text-text-3">
+              Keep unchecked for server-only flags. Client keys (`sy_cli_`) can only evaluate explicitly client-visible flags.
+            </span>
+          </span>
+        </label>
 
         <NoticeBanner variant="info">
           Flags are initialized <strong>OFF</strong> in all environments to prevent accidental production exposure.

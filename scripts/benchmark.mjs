@@ -264,6 +264,8 @@ const results = [
 console.log(
   JSON.stringify(
     {
+      kind: 'in_process_microbenchmark',
+      scope: 'Pure synchronous @switchyard/eval-core evaluation in Node.js memory (zero HTTP, zero Express middleware, zero PostgreSQL). Use scripts/load-test.mjs for real HTTP endpoint load testing.',
       methodology:
         'Schema-validated fixtures; 10,000-eval JIT warmup followed by 100 timed batches of 1,000 evaluations (100,000 evals per case) measured synchronously in-process.',
       runtime: {

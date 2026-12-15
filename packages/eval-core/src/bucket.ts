@@ -21,3 +21,15 @@ export function bucket(salt: string, keyValue: string): number {
   const n = hash.readUInt32BE(0);
   return n % 10000;
 }
+
+/**
+ * Computes a deterministic, variant-specific uniform random variate u in (0, 1]
+ * keyed by (salt, keyValue, variantKey) for Weighted Rendezvous (HRW) multi-variant allocation.
+ */
+export function uniformVariantScore(salt: string, keyValue: string, variantKey: string): number {
+  const input = `${salt}:${keyValue}:v:${variantKey}`;
+  const hash = createHash('sha256').update(input).digest();
+  const n = hash.readUInt32BE(0);
+  // Strictly positive in (0, 1] so -Math.log(u) is always finite
+  return (n + 1) / 4294967296;
+}

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
   Flag,
@@ -13,16 +13,25 @@ import {
   Activity,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Badge } from '../components/ui/Badge.js';
 import { Button } from '../components/ui/Button.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { StatStrip } from '../components/ui/StatStrip.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const OverviewPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
 
-  const { data: flagsData, isLoading: flagsLoading } = useQuery({
+  const {
+    data: flagsData,
+    isLoading: flagsLoading,
+    isError: flagsError,
+    error: flagsQueryError,
+    refetch: refetchFlags,
+  } = useQuery({
     queryKey: ['flags', projectKey, 'overview'],
+    enabled: Boolean(projectKey),
     queryFn: () => apiRequest<{ items: any[] }>(`/api/projects/${projectKey}/flags?limit=100`),
   });
 
@@ -110,6 +119,10 @@ export const OverviewPage: React.FC = () => {
           </>
         }
       />
+
+      {flagsError && (
+        <QueryErrorState title="Failed to load overview metrics" error={flagsQueryError} onRetry={() => refetchFlags()} />
+      )}
 
       {/* Unified Segmented Operational Strip */}
       <StatStrip

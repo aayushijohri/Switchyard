@@ -7,6 +7,7 @@ import { Badge } from '../components/ui/Badge.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { DiffViewer } from '../components/ui/DiffViewer.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const AuditLogPage: React.FC = () => {
   const [actionFilter, setActionFilter] = useState('');
@@ -15,7 +16,7 @@ export const AuditLogPage: React.FC = () => {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: ['audit-logs', actionFilter],
     queryFn: () =>
       apiRequest<{ items: any[]; nextCursor: string | null }>(
@@ -82,6 +83,10 @@ export const AuditLogPage: React.FC = () => {
       <div className="bg-bg-1 border border-border rounded-lg overflow-hidden">
         {isLoading ? (
           <div className="p-8 text-center text-xs font-mono text-text-3">Loading audit records...</div>
+        ) : isError ? (
+          <div className="p-4">
+            <QueryErrorState title="Failed to load audit log" error={error} onRetry={() => refetch()} />
+          </div>
         ) : logs.length === 0 ? (
           <EmptyState
             icon={<History size={16} />}

@@ -1,18 +1,20 @@
 import React, { useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { CheckSquare, Check, X, Ban, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../lib/authContext.js';
 import { apiRequest } from '../lib/api.js';
+import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
 import { PageHeader } from '../components/ui/PageHeader.js';
 import { DiffViewer } from '../components/ui/DiffViewer.js';
 import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { EmptyState } from '../components/ui/EmptyState.js';
+import { QueryErrorState } from '../components/ui/QueryState.js';
 
 export const ApprovalsPage: React.FC = () => {
-  const { projectKey = 'my-first-project' } = useParams();
+  const { projectKey } = useResolvedProjectKey();
   const { user } = useAuth();
   const queryClient = useQueryClient();
 
@@ -20,8 +22,9 @@ export const ApprovalsPage: React.FC = () => {
   const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; msg: string } | null>(null);
 
-  const { data, isLoading, hasNextPage, fetchNextPage, isFetchingNextPage } = useInfiniteQuery({
+  const { data, isLoading, isError, error, refetch, hasNextPage, fetchNextPage, isFetchingNextPage } = useInfiniteQuery({
     queryKey: ['approvals', 'paged', projectKey, statusFilter],
+    enabled: Boolean(projectKey),
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ limit: '20' });
@@ -123,6 +126,8 @@ export const ApprovalsPage: React.FC = () => {
         <div className="p-10 text-center text-xs font-mono text-text-3 bg-bg-1 border border-border rounded-lg">
           Loading approval queue...
         </div>
+      ) : isError ? (
+        <QueryErrorState title="Failed to load approval requests" error={error} onRetry={() => refetch()} />
       ) : requests.length === 0 ? (
         <div className="bg-bg-1 border border-border rounded-lg">
           <EmptyState

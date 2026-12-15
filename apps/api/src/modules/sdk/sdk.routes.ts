@@ -6,13 +6,11 @@ import { snapshotService } from './snapshot.service.js';
 import { analyticsService, IngestEventsBatchSchema } from '../analytics/analytics.service.js';
 import { guardrailsService, IngestTelemetrySchema } from '../guardrails/guardrails.service.js';
 import { ForbiddenError, ValidationError } from '../../lib/errors.js';
-import { createRateLimiter } from '../../lib/rateLimiter.js';
-
-const sdkIngestionRateLimiter = createRateLimiter({
-  windowMs: 60 * 1000,
-  max: 120,
-  message: 'Too many SDK ingestion requests; slow down and retry later',
-});
+import {
+  sdkEvaluateRateLimiter,
+  sdkIngestionRateLimiter,
+  sdkSnapshotRateLimiter,
+} from '../../lib/rateLimiter.js';
 
 export const sdkRouter = Router();
 
@@ -37,36 +35,42 @@ async function requireSdkKey(req: Request, _res: Response, next: NextFunction) {
  * GET /sdk/v1/snapshot
  * Requires SERVER key. Supports ETag & If-None-Match -> 304 Not Modified.
  */
-sdkRouter.get('/snapshot', requireSdkKey, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const sdkKey = (req as any).sdkKey;
-    if (sdkKey.type !== 'server') {
-      throw new ForbiddenError('Client API keys are not permitted to fetch raw snapshots');
+sdkRouter.get(
+  '/snapshot',
+  sdkSnapshotRateLimiter,
+  requireSdkKey,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const sdkKey = (req as any).sdkKey;
+      if (sdkKey.type !== 'server') {
+        throw new ForbiddenError('Client API keys are not permitted to fetch raw snapshots');
+      }
+
+      const { entry, isStale } = await snapshotService.getSnapshot(sdkKey.environmentId);
+      const effectiveStale = isStale || Boolean(sdkKey.fromStaleCache);
+
+      res.setHeader('ETag', entry.etag);
+      res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+      if (effectiveStale) {
+        res.setHeader('X-Switchyard-Stale', 'true');
+      }
+
+      const clientEtag = req.header('If-None-Match');
+      if (clientEtag && clientEtag === entry.etag) {
+        res.status(304).end();
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/json');
+      res.status(200).send(entry.body);
+    } catch (err) {
+      next(err);
     }
-
-    const { entry, isStale } = await snapshotService.getSnapshot(sdkKey.environmentId);
-
-    res.setHeader('ETag', entry.etag);
-    res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
-    if (isStale) {
-      res.setHeader('X-Switchyard-Stale', 'true');
-    }
-
-    const clientEtag = req.header('If-None-Match');
-    if (clientEtag && clientEtag === entry.etag) {
-      res.status(304).end();
-      return;
-    }
-
-    res.setHeader('Content-Type', 'application/json');
-    res.status(200).send(entry.body);
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 const EvaluateSchema = z.object({
-  context: z.record(z.unknown()).default({}),
+  context: z.record(z.string(), z.unknown()).default({}),
   flags: z.array(z.string()).max(100).optional(),
 });
 
@@ -79,12 +83,14 @@ const sdkBrowserCors = cors({
 
 /**
  * POST /sdk/v1/evaluate
- * Publishable browser client keys (and server keys) only.
+ * Publishable browser client keys (and server keys).
+ * Client keys only receive flags marked `clientVisible = true`.
  */
 sdkRouter.options('/evaluate', sdkBrowserCors);
 sdkRouter.post(
   '/evaluate',
   sdkBrowserCors,
+  sdkEvaluateRateLimiter,
   requireSdkKey,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -103,7 +109,12 @@ sdkRouter.post(
       const result = await snapshotService.evaluateContext(
         sdkKey.environmentId,
         validated.context,
-        validated.flags
+        validated.flags,
+        true,
+        {
+          onlyClientVisible: sdkKey.type === 'client',
+          staleFromAuth: Boolean(sdkKey.fromStaleCache),
+        }
       );
 
       res.json(result);

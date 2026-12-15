@@ -1,8 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/db.js';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../lib/errors.js';
+import { ConflictError, NotFoundError, ValidationError } from '../../lib/errors.js';
 import { auditService } from '../audit/audit.service.js';
+import {
+  assertEnvironmentMutationAuthorizedInTx,
+  assertProtectedFlagMutationAuthorizedInTx,
+} from '../approvals/approvalPolicy.js';
 import { invalidateSnapshotCache } from '../sdk/snapshotCache.js';
 import {
   CreateFlagInput,
@@ -10,7 +14,9 @@ import {
   FlagDefinition,
   FlagEnvironmentConfigInput,
   FlagEnvironmentConfigSchema,
+  FlagKindSchema,
   FlagVariantSchema,
+  getVariantValidationIssues,
   SegmentDefinition,
 } from '@switchyard/eval-core';
 import { z } from 'zod';
@@ -32,6 +38,8 @@ export interface CommitConfigInternalParams {
   reqId?: string;
   auditAction?: string;
   auditMetadata?: Record<string, unknown>;
+  approvalRequestId?: string;
+  systemActor?: string;
 }
 
 export class FlagsService {
@@ -77,6 +85,7 @@ export class FlagsService {
         configs: {
           include: { environment: { select: { key: true, name: true, color: true } } },
         },
+        evalActivity: true,
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit + 1,
@@ -88,26 +97,31 @@ export class FlagsService {
     const nextCursor = hasMore && pageFlags.length > 0 ? pageFlags[pageFlags.length - 1]!.id : null;
 
     return {
-      items: pageFlags.map((f) => ({
-        id: f.id,
-        key: f.key,
-        name: f.name,
-        description: f.description,
-        kind: f.kind,
-        tags: f.tags,
-        variants: f.variants,
-        createdAt: f.createdAt.toISOString(),
-        archivedAt: f.archivedAt?.toISOString() || null,
-        environments: f.configs.reduce((acc: Record<string, unknown>, c) => {
-          acc[c.environment.key] = {
-            enabled: c.enabled,
-            version: c.version,
-            lastEvaluatedAt: c.lastEvaluatedAt?.toISOString() || null,
-            summary: this.getRolloutSummary(c.enabled, c.config as any),
-          };
-          return acc;
-        }, {}),
-      })),
+      items: pageFlags.map((f) => {
+        const activityByEnv = new Map(f.evalActivity.map((a) => [a.environmentId, a.lastEvaluatedAt]));
+        return {
+          id: f.id,
+          key: f.key,
+          name: f.name,
+          description: f.description,
+          kind: f.kind,
+          tags: f.tags,
+          clientVisible: f.clientVisible,
+          variants: f.variants,
+          createdAt: f.createdAt.toISOString(),
+          archivedAt: f.archivedAt?.toISOString() || null,
+          environments: f.configs.reduce((acc: Record<string, unknown>, c) => {
+            const evalTs = activityByEnv.get(c.environmentId) ?? c.lastEvaluatedAt;
+            acc[c.environment.key] = {
+              enabled: c.enabled,
+              version: c.version,
+              lastEvaluatedAt: evalTs?.toISOString() || null,
+              summary: this.getRolloutSummary(c.enabled, c.config as any),
+            };
+            return acc;
+          }, {}),
+        };
+      }),
       nextCursor,
     };
   }
@@ -163,6 +177,7 @@ export class FlagsService {
           variants: input.variants as any,
           salt,
           tags: input.tags || [],
+          clientVisible: input.clientVisible ?? true,
           createdBy: actorId,
         },
       });
@@ -230,6 +245,7 @@ export class FlagsService {
             },
           },
         },
+        evalActivity: true,
       },
     });
 
@@ -237,15 +253,17 @@ export class FlagsService {
       throw new NotFoundError(`Flag '${flagKey}' not found`);
     }
 
+    const activityByEnv = new Map(flag.evalActivity.map((a) => [a.environmentId, a.lastEvaluatedAt]));
     const environmentsMap: Record<string, any> = {};
     for (const c of flag.configs) {
+      const evalTs = activityByEnv.get(c.environmentId) ?? c.lastEvaluatedAt;
       environmentsMap[c.environment.key] = {
         enabled: c.enabled,
         version: c.version,
         config: c.config,
         requireApproval: c.environment.requireApproval,
         requireSelfApprovalBlock: c.environment.requireSelfApprovalBlock,
-        lastEvaluatedAt: c.lastEvaluatedAt?.toISOString() || null,
+        lastEvaluatedAt: evalTs?.toISOString() || null,
         updatedAt: c.updatedAt.toISOString(),
       };
     }
@@ -259,6 +277,7 @@ export class FlagsService {
         kind: flag.kind,
         variants: flag.variants,
         tags: flag.tags,
+        clientVisible: flag.clientVisible,
         salt: flag.salt,
         archivedAt: flag.archivedAt?.toISOString() || null,
         createdAt: flag.createdAt.toISOString(),
@@ -314,7 +333,14 @@ export class FlagsService {
     orgId: string,
     projectKey: string,
     flagKey: string,
-    input: { name?: string; description?: string; tags?: string[]; archived?: boolean; variants?: any[] },
+    input: {
+      name?: string;
+      description?: string;
+      tags?: string[];
+      archived?: boolean;
+      clientVisible?: boolean;
+      variants?: any[];
+    },
     actorId: string,
     reqId?: string
   ) {
@@ -346,23 +372,35 @@ export class FlagsService {
         throw new NotFoundError(`Flag '${flagKey}' not found`);
       }
 
+      const affectsSnapshot =
+        input.variants !== undefined ||
+        input.archived !== undefined ||
+        input.clientVisible !== undefined;
+      if (affectsSnapshot) {
+        await assertProtectedFlagMutationAuthorizedInTx(tx, {
+          orgId,
+          projectId: flag.projectId,
+          actorId,
+          mutationLabel:
+            input.variants !== undefined
+              ? 'modify flag variants'
+              : input.clientVisible !== undefined
+              ? 'modify flag client SDK visibility'
+              : input.archived
+              ? 'archive flag'
+              : 'restore flag',
+        });
+      }
+
       if (input.variants !== undefined) {
         const parsedVariants = VariantsUpdateArraySchema.parse(input.variants);
-        const keysList = parsedVariants.map((v) => v.key);
-        const newKeys = new Set(keysList);
-
-        if (keysList.length !== newKeys.size) {
-          throw new ValidationError('Duplicate variant keys are not allowed');
+        const parsedKind = FlagKindSchema.parse(flag.kind);
+        const variantIssues = getVariantValidationIssues(parsedKind, parsedVariants);
+        if (variantIssues.length > 0) {
+          throw new ValidationError(variantIssues[0]!.message, variantIssues);
         }
 
-        if (flag.kind === 'boolean') {
-          if (newKeys.size !== 2 || !newKeys.has('true') || !newKeys.has('false')) {
-            throw new ValidationError('Boolean flags must have exactly true and false variants');
-          }
-        } else if (parsedVariants.length < 2 || parsedVariants.length > 20) {
-          throw new ValidationError('Non-boolean flags must have between 2 and 20 variants');
-        }
-
+        const newKeys = new Set(parsedVariants.map((v) => v.key));
         const referencingRules = this.collectMissingVariantReferences(flag.configs, newKeys);
         if (referencingRules.length > 0) {
           throw new ValidationError('Cannot update variants: some variants are in active use by configurations', {
@@ -377,12 +415,12 @@ export class FlagsService {
           ...(input.name && { name: input.name.trim() }),
           ...(input.description !== undefined && { description: input.description }),
           ...(input.tags && { tags: input.tags }),
+          ...(input.clientVisible !== undefined && { clientVisible: input.clientVisible }),
           ...(input.variants && { variants: input.variants as any }),
           ...(input.archived !== undefined && { archivedAt: input.archived ? new Date() : null }),
         },
       });
 
-      const affectsSnapshot = input.variants !== undefined || input.archived !== undefined;
       if (affectsSnapshot) {
         await tx.$executeRaw`
           UPDATE environments
@@ -512,7 +550,15 @@ export class FlagsService {
       reqId,
       auditAction = 'flag.config.updated',
       auditMetadata,
+      approvalRequestId,
+      systemActor,
     } = params;
+
+    await assertEnvironmentMutationAuthorizedInTx(tx, {
+      environmentId,
+      approvalRequestId,
+      systemActor,
+    });
 
     const validatedConfig = FlagEnvironmentConfigSchema.parse(config);
 
@@ -611,7 +657,7 @@ export class FlagsService {
     },
     actorId: string,
     reqId?: string,
-    internalOptions?: { bypassApprovalCheck?: boolean }
+    internalOptions?: { approvalRequestId?: string; systemActor?: string }
   ) {
     FlagEnvironmentConfigSchema.parse(input.config);
 
@@ -630,13 +676,6 @@ export class FlagsService {
       throw new NotFoundError(`Configuration for flag '${flagKey}' in environment '${envKey}' not found`);
     }
 
-    if (configRow.environment.requireApproval && !internalOptions?.bypassApprovalCheck) {
-      throw new ForbiddenError(
-        `Environment '${envKey}' requires production change approval. Submit an approval request instead.`,
-        'APPROVAL_REQUIRED'
-      );
-    }
-
     const envId = configRow.environmentId;
     const result = await prisma.$transaction((tx) =>
       this.commitConfigInTx({
@@ -652,6 +691,8 @@ export class FlagsService {
         actorId,
         comment: input.comment,
         reqId,
+        approvalRequestId: internalOptions?.approvalRequestId,
+        systemActor: internalOptions?.systemActor,
       })
     );
 
@@ -905,6 +946,7 @@ export class FlagsService {
           configs: {
             include: { environment: { select: { key: true, name: true } } },
           },
+          evalActivity: true,
         },
         orderBy: [{ createdAt: 'asc' }],
       }),
@@ -944,10 +986,12 @@ export class FlagsService {
       let anyEnabled = false;
       let hasRules = false;
 
+      const activityByEnv = new Map(flag.evalActivity.map((a) => [a.environmentId, a.lastEvaluatedAt]));
       for (const cfg of flag.configs) {
         if (cfg.updatedAt > lastConfigUpdatedAt) lastConfigUpdatedAt = cfg.updatedAt;
-        if (cfg.lastEvaluatedAt && (!lastObservedEvalAt || cfg.lastEvaluatedAt > lastObservedEvalAt)) {
-          lastObservedEvalAt = cfg.lastEvaluatedAt;
+        const evalAt = activityByEnv.get(cfg.environmentId) ?? cfg.lastEvaluatedAt;
+        if (evalAt && (!lastObservedEvalAt || evalAt > lastObservedEvalAt)) {
+          lastObservedEvalAt = evalAt;
         }
         if (cfg.enabled) anyEnabled = true;
         const rules = (cfg.config as any)?.rules || [];

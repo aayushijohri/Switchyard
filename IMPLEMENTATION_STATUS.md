@@ -1,69 +1,39 @@
 # Switchyard — Implementation Status
 
-Tracks verified functionality, test execution results, security posture, and deployment readiness.
+Tracks implemented functionality and live-verified test, build, security, load, and browser E2E results.
 
 ---
 
-## 1. Implementation Matrix
+## 1. Implementation Matrix (Stages 1–6)
 
-| Area | Status | Verified Behavior |
+| Area | Status | Implemented Behavior |
 | :--- | :--- | :--- |
-| **Monorepo & Tooling** | **COMPLETE** | npm workspaces (`packages/*`, `apps/*`), strict TypeScript, ESLint, Prettier, `scripts/benchmark.mjs`, GitHub Actions CI |
-| **PostgreSQL Schema & Migrations** | **COMPLETE** | 18 models in Prisma schema with 3 applied migrations (`20261121000000_init`, `20261209122339_add_phase4_capabilities`, `20261209160000_final_quality_hardening`) |
-| **Auth, RBAC & Multi-Tenancy** | **COMPLETE** | Transactional signup, 15m JWTs, atomic single-winner refresh-token rotation + reuse family revocation, live DB membership role verification in `requireAuth`, `FOR UPDATE` org lock for last-owner invariant, shared Postgres `RateLimitBucket` auth limiter |
-| **Pure Evaluation Engine (`@switchyard/eval-core`)** | **COMPLETE** | Deterministic `SHA-256(salt + ":" + key)` bucketing (`0..9999`), monotonic rollouts, JSON `null` variant preservation, own-property safe traversal, scalar rollout key validation, all 12 operators + `segmentMatch`/`segmentNotMatch` |
-| **Control Plane API (`apps/api`)** | **COMPLETE** | Flag CRUD & variants, reference validation across rollouts, `enabled`-preserving `restoreRevision`, HTTP 409 optimistic locking, cursor pagination (`nextCursor`, `422` bounds), sanitized append-only audit logs, Helmet CSP, CORS origin list, `TRUST_PROXY`, validated `X-Request-Id`, bounded 10s shutdown |
-| **Snapshot Cache & Dual SDKs** | **COMPLETE** | `sy_srv_` / `sy_cli_` SHA-256 keys (5s cross-instance revocation TTL), `${envId}:v${ver}` snapshot cache (2s cross-instance TTL), `304` + `X-Switchyard-Stale`, typed `SnapshotFetchResult`, `waitForReady` gating, jittered backoff, `@switchyard/sdk-react` `AbortController` + generation guards |
-| **Phase 4 Capabilities** | **COMPLETE** | Reusable segments (dependency checks + snapshot bump), production approval policies & self-approval blocking, idempotent scheduled flag changes + background worker, telemetry-backed rollout guardrails, privacy-safe aggregated `evaluation_counts` analytics, stale flag lifecycle report |
-| **Dashboard UI (`apps/dashboard`)** | **COMPLETE** | Preserved `Landing.tsx` intact; redesigned shell & 15+ authenticated views (`Overview`, `Flags`, `FlagDetail` 5 tabs, `Segments`, `Approvals`, `Schedules`, `Guardrails`, `Lifecycle`, `Analytics`, `Environments`, `API Keys & SDK`, `Audit Log`, `Team`) with responsive drawer |
-| **Parcel & Co. Demo (`apps/demo-store`)** | **COMPLETE** | XSS-safe HTML escaping, strict Helmet CSP, truthful `client.getStatus()` badge, opt-in SDK analytics emission, clearly labeled simulated checkout POST flow |
+| **Monorepo & Tooling** | **COMPLETE** | npm workspaces (`packages/*`, `apps/*`), unified ESM `"type": "module"` + `"exports"`, strict TypeScript, ESLint (`no-explicit-any: warn`), Prettier, Playwright E2E, `scripts/benchmark.mjs` (in-process) & `scripts/load-test.mjs` (HTTP), GitHub Actions CI |
+| **PostgreSQL Schema & Migrations** | **COMPLETE** | 6 Prisma migrations: `init`, `add_phase4_capabilities`, `final_quality_hardening`, `stage2_hardening`, `stage3_reliability_security`, `stage5_indexes_constraints` (composite cursor indexes, enum/domain `CHECK` constraints, append-only `audit_logs` trigger, `switchyard_app` non-superuser role) |
+| **Auth, RBAC & Multi-Tenancy** | **COMPLETE** | Transactional signup, 15m JWTs, 10s bounded concurrent refresh grace + malicious replay family revocation, bcrypt 72-byte UTF-8 enforcement + timing-safe login, `returnTo` safe redirect sanitizer, live DB membership role check (`viewer < editor < admin < owner`), `FOR UPDATE` org lock for last-owner invariant, full organization invitations + `/accept-invite` UI, shared Postgres `RateLimitBucket` auth & SDK limiters |
+| **Pure Evaluation Engine (`@switchyard/eval-core`)** | **COMPLETE** | Weighted Rendezvous (HRW) multi-variant rollout stability, strict typed targeting (no numeric/boolean string coercion or blind comma splitting), `getVariantValidationIssues()`, JSON `null` variant fidelity, own-property safe traversal, `Flag.clientVisible` gating |
+| **Control Plane API (`apps/api`)** | **COMPLETE** | Centralized transactional production approval enforcement (`approvalPolicy.ts`), explicit persisted guardrail rollback targets + exposure safety verification + `rearmedAt` boundary + locked `FOR UPDATE` evaluation + DDSketch validation, schedule `expectedVersion` kill-switch conflict detection + persisted exponential backoff retries, decoupled `flag_evaluation_activity`, bounded DB-outage key & snapshot stale caches (`10m` max), cursor pagination (`projects`, `flags`, `revisions`, `segments`, `approvals`, `schedules`, `apiKeys`, `guardrails`, `members`, `audit`), batched guardrail telemetry (no N+1), bounded retention cleanup (`retention.ts`) |
+| **SDKs (`sdk-node`, `sdk-react`)** | **COMPLETE** | Node SDK single-flight analytics queue, stable `batchId` retries, 4xx poison batch isolation, `close()` drain with timeout error reporting; React SDK StrictMode session recreation, user-switch isolation, `refresh()` preserving active polling |
+| **Dashboard UI (`apps/dashboard`)** | **COMPLETE** | Modular `Landing.tsx` (preserved design/copy) and `FlagDetail.tsx` (`TargetingRulesEditor`, `RolloutEditor` with 0.01% fractional support & immutable updates, `FlagDetailTabs`), shared `QueryErrorState` + retry on all pages, removed hardcoded `my-first-project` fallback via `useResolvedProjectKey` + `/app` route, focus-trapping & focus-restoring `Modal` / `SlideOver` dialogs, `clientVisible` toggle |
+| **Containers & E2E (`docker-compose.yml`, `tests/e2e`)** | **COMPLETE** | Multi-stage non-root Dockerfiles for `api`, `dashboard` (nginx SPA + `/api` & `/sdk` proxy), and `demo-store`; full-stack `docker-compose.yml` with healthchecks; Playwright Chromium E2E test suite |
 
 ---
 
-## 2. Verification Results
+## 2. Verification Results (All Live Checks Passing)
 
-All checks executed locally against live **PostgreSQL 16** (`localhost:5432`):
+Executed against live **PostgreSQL 16** (`localhost:5432` via `switchyard-postgres`) and **Node.js v22.21.0**:
 
-| Check | Result | Notes |
+| Check | Result | Measured Details |
 | :--- | :--- | :--- |
-| `npm run lint` | **PASS** | `eslint .` exited 0 (0 errors, 0 warnings) |
-| `npm run typecheck` | **PASS** | All TypeScript packages & apps passed (`tsc --noEmit`) |
-| `npm run build` | **PASS** | `eval-core`, `sdk-node`, `sdk-react`, `api`, `dashboard` (`tsc && vite build`), `demo-store` all built cleanly |
-| `npx prisma validate` & `migrate status` | **PASS** | Schema valid; 3 migrations applied, database up to date |
-| `npx vitest run` | **95 / 95 PASS** | **14 test files, 95 tests passed, 0 failed, 0 skipped** |
-| `npm run bench` | **PASS** | Schema-validated batches (`eval-core`): `2.65M ops/s` (disabled), `2.60M ops/s` (simple), `1.81M ops/s` (targeting rule), `141.9K ops/s` / `7.05µs` (segment + SHA-256 rollout) |
-| Live Browser Verification (Playwright / Webview) | **PASS** | Verified Landing (`1440`, `1024`, `768`, `390`, `0` overflow), Signup, and all 13 authenticated routes (Overview, Flags, Flag Detail, Segments, Schedules, Guardrails, Lifecycle, Approvals, Analytics, Environments, SDK Keys, Audit DiffViewer, Team Settings) across Dark & Light themes + Tablet `768` & Mobile `390` drawer (`0` JS console errors, `0` failed requests) |
-| `npm audit --omit=dev` | **INFO (3 advisories)** | Existing upstream advisories in `react-router` (v6 SSR paths unused in SPA) and `zod <4.6.6` (breaking major upgrade; API limits JSON payloads to `64kb`) |
-
-### Vitest Suite Breakdown
-- `packages/eval-core/test/eval-core.test.ts`: **27 passed**
-- `packages/sdk-node/test/sdk-node.test.ts`: **12 passed**
-- `packages/sdk-react/test/sdk-react.test.ts`: **4 passed**
-- `apps/demo-store/test/demo-store.test.ts`: **2 passed**
-- `apps/dashboard/test/dashboard.test.ts`: **3 passed**
-- `apps/api/test/api-foundation.test.ts`: **6 passed**
-- `apps/api/test/auth-rbac.test.ts`: **6 passed**
-- `apps/api/test/sdk-cache.test.ts`: **2 passed**
-- `apps/api/test/postgres-integration.test.ts`: **8 passed** (live PostgreSQL)
-- `apps/api/test/end-to-end-workflow.test.ts`: **1 passed** (live Express + PostgreSQL + Node SDK)
-- `apps/api/test/phase1-correctness.test.ts`: **4 passed** (live Express + PostgreSQL + Node SDK)
-- `apps/api/test/phase2-security-concurrency.test.ts`: **7 passed** (live Express + PostgreSQL + SDK keys)
-- `apps/api/test/phase4-capabilities.test.ts`: **4 passed** (live Express + PostgreSQL + analytics + guardrails)
-- `apps/api/test/final-hardening.test.ts`: **9 passed** (live Express + PostgreSQL security/math/window containment/locked eval policy/hourly separation/re-arm lock/schedule audit/batchId/pagination)
-
----
-
-## 3. Remaining Limitations & Operational Notes
-
-1. **Polling Propagation Bound**: Real-time updates use bounded snapshot caching (`2s` API TTL) plus ETag `304` polling (`pollIntervalMs >= 5000ms`), rather than SSE/WebSockets.
-2. **Audit Append-Only Enforcement**: Application services only perform inserts/reads on `audit_logs`. For hardened production deployments, restrict the PostgreSQL runtime role via `REVOKE UPDATE, DELETE ON audit_logs`.
-3. **Browser Desktop Embedded Width**: During automated browser verification, signup, all authenticated routes, mobile `390x844` drawer navigation, and the demo store ran cleanly with zero JS console errors; full-width `>= 1024px` CSS breakpoint rendering used a standard Tailwind `lg:flex` sidebar.
-4. **Telemetry Prerequisites**: Guardrails remain inactive unless real metric samples are ingested via `POST /sdk/v1/telemetry`, and SDK counters populate `Analytics` only when `analytics: { enabled: true }` is configured or client-key remote evaluation is used.
-
----
-
-## 4. Deployment Readiness
-
-- **Database**: `docker-compose.yml` configures PostgreSQL 16 locally; Neon / Render Postgres supported via `DATABASE_URL` and `prisma migrate deploy`.
-- **Single-Origin Asset Serving**: When built, `apps/api` serves `apps/dashboard/dist` directly with SPA history fallback and configures Helmet CSP and multi-origin `APP_ORIGIN` CORS.
-- **Secrets Safety**: `.env` and `apps/api/.env` remain untracked (verified via `git ls-files "*env*"`); `.env.example` contains placeholders only.
+| **`prisma migrate deploy` & `migrate status`** | **PASS** | All 6 migrations applied; database schema up to date |
+| **`npm run build`** | **PASS** | All 6 workspaces built (`eval-core`, `sdk-node`, `sdk-react`, `api`, `dashboard` Vite bundle, `demo-store`) |
+| **`npm run lint`** | **PASS** | `eslint .` exited 0 (0 errors, 0 warnings) |
+| **`npm run typecheck`** | **PASS** | `tsc --noEmit` passed across all TypeScript workspaces |
+| **`npm audit --omit=dev`** | **PASS** | **0 production vulnerabilities** (upgraded `zod@^4.6.7`, `react-router-dom@^7.18.7`) |
+| **`npm run test:unit`** | **73 / 73 PASS** | 11 files (`eval-core`: 30, `sdk-node`: 14, `sdk-react`: 5 + 1 DOM `StrictMode`, `dashboard`: 3 + 4 UI/a11y, `demo-store`: 2, `api-foundation`: 6, `sdk-cache`: 2, `stage2-unit`: 3, `stage3-unit`: 3) |
+| **`npm run test:integration`** | **45 / 45 PASS** | 10 PostgreSQL integration suites (`postgres-integration`: 8, `auth-rbac`: 6, `end-to-end-workflow`: 1, `final-hardening`: 9, `phase1-correctness`: 4, `phase2-security-concurrency`: 7, `phase4-capabilities`: 4, `stage2-hardening`: 2, `stage3-hardening`: 2, `stage5-pagination-retention`: 2 — 520-flag & 65-key cursor pagination, retention cleanup, DB check constraints) |
+| **`npm run test:built`** | **6 / 6 PASS** | Compiled ESM server smoke tests against `apps/api/dist` |
+| **`npm run test:e2e`** | **1 / 1 PASS** | Playwright Chromium real browser E2E (`Signup -> Flag Creation -> Typed Rule -> Production Approval Policy -> Show-Once API Key -> Audit Trail`) |
+| **`npm run load-test -- --self-test`** | **PASS** | Real HTTP load test (concurrency 10): `/sdk/v1/snapshot` `250/250 OK` (`231.6 req/s`, `41.72ms` mean, `73.76ms` p95, `134.95ms` p99); `/sdk/v1/evaluate` `250/250 OK` (`84.3 req/s`, `116.87ms` mean, `155.37ms` p95, `161.28ms` p99) |
+| **`npm run bench`** | **PASS** | In-process `@switchyard/eval-core` microbenchmark (zero HTTP/DB): `4.67M ops/s` disabled, `6.05M ops/s` simple, `5.10M ops/s` targeting rule, `150.6K ops/s` (`6.64µs`) segment + SHA-256 rollout |
+| **`docker compose build`** | **PASS** | Multi-stage Docker images built for `api`, `dashboard`, and `demo-store` |

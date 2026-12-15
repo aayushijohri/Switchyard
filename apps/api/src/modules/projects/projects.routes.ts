@@ -18,7 +18,11 @@ const CreateProjectSchema = z.object({
 
 projectsRouter.get('/', requireRole('viewer'), async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const result = await projectsService.listProjects(req.orgId!);
+    const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+    const result = await projectsService.listProjects(req.orgId!, {
+      cursor,
+      limit: req.query.limit,
+    });
     res.json(result);
   } catch (err) {
     next(err);

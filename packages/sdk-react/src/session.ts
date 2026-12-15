@@ -51,6 +51,8 @@ export class SwitchyardBrowserSession {
   private activeAbortController: AbortController | null = null;
   private inFlightPromise: Promise<void> | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollingEnabled = false;
+  private pendingFollowupPoll = false;
   private destroyed = false;
   private listeners = new Set<() => void>();
 
@@ -106,8 +108,13 @@ export class SwitchyardBrowserSession {
     this.inFlightPromise = null;
   }
 
+  public isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
   public start(): void {
     if (this.destroyed) return;
+    this.pollingEnabled = true;
     void this.fetchCurrentContext(true);
   }
 
@@ -189,8 +196,11 @@ export class SwitchyardBrowserSession {
       return Promise.resolve();
     }
 
-    // Prevent overlapping polling requests for the same generation
+    // Prevent overlapping polling requests for the same generation while preserving scheduled polling
     if (this.inFlightPromise) {
+      if (scheduleFollowup || this.pollingEnabled) {
+        this.pendingFollowupPoll = true;
+      }
       return this.inFlightPromise;
     }
 
@@ -276,8 +286,10 @@ export class SwitchyardBrowserSession {
           this.activeAbortController = null;
         }
         if (requestGeneration === this.generation) {
+          const shouldFollowup = scheduleFollowup || this.pendingFollowupPoll || this.pollingEnabled;
           this.inFlightPromise = null;
-          if (scheduleFollowup && !this.destroyed) {
+          this.pendingFollowupPoll = false;
+          if (shouldFollowup && !this.destroyed) {
             this.scheduleNextPoll(requestGeneration);
           }
         }
@@ -290,6 +302,8 @@ export class SwitchyardBrowserSession {
 
   public destroy(): void {
     this.destroyed = true;
+    this.pollingEnabled = false;
+    this.pendingFollowupPoll = false;
     this.generation++;
     this.clearTimer();
     this.abortCurrentRequest();

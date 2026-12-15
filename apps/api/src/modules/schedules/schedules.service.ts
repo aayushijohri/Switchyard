@@ -4,6 +4,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { logger } from '../../lib/logger.js';
 import { parseLimitParam, parseUuidCursor } from '../../lib/pagination.js';
 import { auditService } from '../audit/audit.service.js';
+import { assertEnvironmentMutationAuthorizedInTx } from '../approvals/approvalPolicy.js';
 import { flagsService } from '../flags/flags.service.js';
 import { invalidateSnapshotCache } from '../sdk/snapshotCache.js';
 import { FlagEnvironmentConfigSchema } from '@switchyard/eval-core';
@@ -24,6 +25,7 @@ export const CreateScheduleSchema = z
     actionType: z.enum(['toggle', 'config_update']).default('toggle'),
     proposedEnabled: z.boolean(),
     proposedConfig: FlagEnvironmentConfigSchema.optional(),
+    expectedVersion: z.number().int().min(1).optional(),
     scheduledAt: z.string().datetime('scheduledAt must be a valid ISO-8601 UTC timestamp'),
     timezone: z.string().min(1).max(64).refine(isValidTimezone, 'Invalid IANA timezone').default('UTC'),
     comment: z.string().max(300).optional(),
@@ -38,6 +40,7 @@ export const UpdateScheduleSchema = z
     actionType: z.enum(['toggle', 'config_update']).optional(),
     proposedEnabled: z.boolean().optional(),
     proposedConfig: FlagEnvironmentConfigSchema.nullable().optional(),
+    expectedVersion: z.number().int().min(1).optional(),
     scheduledAt: z.string().datetime().optional(),
     timezone: z.string().min(1).max(64).refine(isValidTimezone, 'Invalid IANA timezone').optional(),
     comment: z.string().max(300).optional(),
@@ -97,11 +100,13 @@ export class SchedulesService {
         actionType: s.actionType,
         proposedEnabled: s.proposedEnabled,
         proposedConfig: s.proposedConfig,
+        expectedVersion: s.expectedVersion,
         scheduledAt: s.scheduledAt.toISOString(),
         timezone: s.timezone,
         status: s.status,
         comment: s.comment,
         executionAttempts: s.executionAttempts,
+        nextAttemptAt: s.nextAttemptAt?.toISOString() || null,
         lastError: s.lastError,
         appliedVersion: s.appliedVersion,
         executedAt: s.executedAt?.toISOString() || null,
@@ -136,14 +141,23 @@ export class SchedulesService {
       throw new NotFoundError(`Flag '${input.flagKey}' in environment '${input.envKey}' not found`);
     }
 
-    if (configRow.environment.requireApproval) {
-      throw new ForbiddenError(
-        `Environment '${input.envKey}' requires production change approval; unapproved scheduled changes cannot bypass approval policy.`,
-        'APPROVAL_REQUIRED'
-      );
-    }
-
     const created = await prisma.$transaction(async (tx) => {
+      await assertEnvironmentMutationAuthorizedInTx(tx, {
+        environmentId: configRow.environmentId,
+      });
+
+      const currentCfg = await tx.flagEnvironmentConfig.findUniqueOrThrow({
+        where: { id: configRow.id },
+      });
+
+      if (input.expectedVersion !== undefined && input.expectedVersion !== currentCfg.version) {
+        throw new ConflictError(
+          `Flag configuration changed (expected v${input.expectedVersion}, current v${currentCfg.version})`,
+          'VERSION_CONFLICT',
+          currentCfg.version
+        );
+      }
+
       if (input.actionType === 'config_update' && input.proposedConfig) {
         const flagVariants = (configRow.flag.variants as any[]) || [];
         const validKeys = new Set(flagVariants.map((v) => v.key));
@@ -164,6 +178,7 @@ export class SchedulesService {
           actionType: input.actionType,
           proposedEnabled: input.proposedEnabled,
           proposedConfig: input.proposedConfig ? (input.proposedConfig as any) : null,
+          expectedVersion: currentCfg.version,
           scheduledAt: scheduledDate,
           timezone: input.timezone,
           status: 'pending',
@@ -186,6 +201,7 @@ export class SchedulesService {
           actionType: schedule.actionType,
           proposedEnabled: schedule.proposedEnabled,
           proposedConfig: schedule.proposedConfig,
+          expectedVersion: schedule.expectedVersion,
           scheduledAt: schedule.scheduledAt.toISOString(),
           timezone: schedule.timezone,
         },
@@ -225,10 +241,33 @@ export class SchedulesService {
     }
 
     return await prisma.$transaction(async (tx) => {
+      await assertEnvironmentMutationAuthorizedInTx(tx, {
+        environmentId: existing.environmentId,
+      });
+
       await tx.$executeRaw`SELECT id FROM scheduled_changes WHERE id = ${scheduleId}::uuid FOR UPDATE;`;
       const fresh = await tx.scheduledChange.findUniqueOrThrow({ where: { id: scheduleId } });
       if (fresh.status !== 'pending') {
         throw new ConflictError(`Cannot edit schedule in status '${fresh.status}'`);
+      }
+
+      const currentCfg = await tx.flagEnvironmentConfig.findUnique({
+        where: {
+          flagId_environmentId: {
+            flagId: existing.flagId,
+            environmentId: existing.environmentId,
+          },
+        },
+      });
+      if (!currentCfg) {
+        throw new NotFoundError('Target flag environment configuration not found');
+      }
+      if (input.expectedVersion !== undefined && input.expectedVersion !== currentCfg.version) {
+        throw new ConflictError(
+          `Flag configuration changed (expected v${input.expectedVersion}, current v${currentCfg.version})`,
+          'VERSION_CONFLICT',
+          currentCfg.version
+        );
       }
 
       const nextActionType = input.actionType ?? fresh.actionType;
@@ -257,6 +296,7 @@ export class SchedulesService {
           ...(nextActionType === 'toggle'
             ? { proposedConfig: null as any }
             : input.proposedConfig !== undefined && { proposedConfig: input.proposedConfig as any }),
+          ...(input.expectedVersion !== undefined && { expectedVersion: input.expectedVersion }),
           ...(input.scheduledAt !== undefined && { scheduledAt: new Date(input.scheduledAt) }),
           ...(input.timezone !== undefined && { timezone: input.timezone }),
           ...(input.comment !== undefined && { comment: input.comment }),
@@ -346,9 +386,25 @@ export class SchedulesService {
    */
   public async recordFailureIfPending(scheduleId: string, err: unknown): Promise<void> {
     const msg = err instanceof Error ? err.message : String(err);
-    const isPermanent = err instanceof ValidationError;
+    const isPermanent =
+      err instanceof ValidationError ||
+      err instanceof ConflictError ||
+      err instanceof ForbiddenError ||
+      err instanceof NotFoundError;
+
+    // Exponential backoff (5s, 10s, 20s... capped at 5m) with up to 20% jitter
+    const backoffSeconds = Math.min(5 * Math.pow(2, 1), 300);
 
     await prisma.$transaction(async (tx) => {
+      const existingRow = await tx.scheduledChange.findUnique({
+        where: { id: scheduleId },
+        select: { executionAttempts: true },
+      });
+      const attemptNum = (existingRow?.executionAttempts ?? 0) + 1;
+      const baseDelayMs = Math.min(5000 * Math.pow(2, Math.max(attemptNum - 1, 0)), 300_000);
+      const jitterMs = Math.round(Math.random() * Math.min(1000, baseDelayMs * 0.2));
+      const nextAttemptAt = new Date(Date.now() + Math.max(backoffSeconds * 1000, baseDelayMs + jitterMs));
+
       const updatedRows = await tx.$queryRaw<
         Array<{
           id: string;
@@ -358,18 +414,23 @@ export class SchedulesService {
           created_by: string;
           status: string;
           execution_attempts: number;
+          next_attempt_at: Date | null;
         }>
       >`
         UPDATE scheduled_changes
         SET execution_attempts = execution_attempts + 1,
             last_error = ${msg.slice(0, 500)},
+            next_attempt_at = CASE
+              WHEN (${isPermanent}::boolean OR execution_attempts + 1 >= ${MAX_EXECUTION_ATTEMPTS}) THEN NULL
+              ELSE ${nextAttemptAt}
+            END,
             status = CASE
               WHEN (${isPermanent}::boolean OR execution_attempts + 1 >= ${MAX_EXECUTION_ATTEMPTS}) THEN 'failed'
               ELSE 'pending'
             END,
             updated_at = NOW()
         WHERE id = ${scheduleId}::uuid AND status = 'pending'
-        RETURNING id, org_id, project_id, environment_id, created_by, status, execution_attempts;
+        RETURNING id, org_id, project_id, environment_id, created_by, status, execution_attempts, next_attempt_at;
       `;
 
       if (updatedRows.length > 0 && updatedRows[0]!.status === 'failed') {
@@ -382,7 +443,12 @@ export class SchedulesService {
           action: 'flag.schedule.failed',
           entityType: 'scheduled_change',
           entityId: row.id,
-          after: { status: 'failed', attempts: row.execution_attempts, lastError: msg.slice(0, 500) },
+          after: {
+            status: 'failed',
+            permanent: isPermanent,
+            attempts: row.execution_attempts,
+            lastError: msg.slice(0, 500),
+          },
         });
       }
     });
@@ -408,15 +474,18 @@ export class SchedulesService {
             action_type: string;
             proposed_enabled: boolean;
             proposed_config: unknown;
+            expected_version: number | null;
             comment: string | null;
             execution_attempts: number;
             created_by: string;
           }>
         >`
           SELECT id, org_id, project_id, environment_id, flag_id, action_type,
-                 proposed_enabled, proposed_config, comment, execution_attempts, created_by
+                 proposed_enabled, proposed_config, expected_version, comment, execution_attempts, created_by
           FROM scheduled_changes
-          WHERE status = 'pending' AND scheduled_at <= NOW()
+          WHERE status = 'pending'
+            AND scheduled_at <= NOW()
+            AND (next_attempt_at IS NULL OR next_attempt_at <= NOW())
           ORDER BY scheduled_at ASC, id ASC
           FOR UPDATE SKIP LOCKED
           LIMIT 1;
@@ -490,6 +559,37 @@ export class SchedulesService {
           return 'failed' as const;
         }
 
+        if (row.expected_version !== null && configRow.version !== row.expected_version) {
+          const conflictMsg = `Configuration conflict: expected v${row.expected_version}, but current configuration is v${configRow.version}`;
+          const conflictUpdate = await tx.scheduledChange.updateMany({
+            where: { id: row.id, status: 'pending' },
+            data: {
+              status: 'failed',
+              executionAttempts: row.execution_attempts + 1,
+              lastError: conflictMsg,
+            },
+          });
+          if (conflictUpdate.count > 0) {
+            await auditService.record(tx, {
+              orgId: row.org_id,
+              projectId: row.project_id,
+              environmentId: row.environment_id,
+              actorUserId: row.created_by,
+              action: 'flag.schedule.conflicted',
+              entityType: 'scheduled_change',
+              entityId: row.id,
+              before: { status: 'pending', expectedVersion: row.expected_version },
+              after: {
+                status: 'failed',
+                reason: 'VERSION_CONFLICT',
+                expectedVersion: row.expected_version,
+                currentVersion: configRow.version,
+              },
+            });
+          }
+          return 'failed' as const;
+        }
+
         const targetConfig =
           row.action_type === 'config_update' && row.proposed_config
             ? (row.proposed_config as any)
@@ -502,7 +602,7 @@ export class SchedulesService {
           flagId: row.flag_id,
           environmentId: row.environment_id,
           configId: configRow.id,
-          expectedVersion: configRow.version,
+          expectedVersion: row.expected_version ?? configRow.version,
           enabled: row.proposed_enabled,
           config: targetConfig,
           actorId: row.created_by,

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { prisma } from '../src/lib/db.js';
+import { cleanupTestOrgsAndUsers } from './helpers/cleanup.js';
 import { flagsService } from '../src/modules/flags/flags.service.js';
 import { authService } from '../src/modules/auth/auth.service.js';
 import { apiKeysService } from '../src/modules/apikeys/apikeys.service.js';
@@ -7,103 +8,25 @@ import { randomUUID } from 'node:crypto';
 import { NotFoundError } from '../src/lib/errors.js';
 
 describe('PostgreSQL Live Integration Tests', () => {
-  let isDbAvailable = false;
   const createdOrgIds: string[] = [];
   const createdUserIds: string[] = [];
 
   beforeAll(async () => {
-    try {
-      await prisma.$queryRaw`SELECT 1`;
-      isDbAvailable = true;
-    } catch {
-      isDbAvailable = false;
-      console.warn(
-        'PostgreSQL is not currently available on localhost:5432. Live database integration tests will be skipped with honest reporting.'
-      );
-    }
+    await prisma.$queryRaw`SELECT 1`;
   });
 
   afterAll(async () => {
-    if (!isDbAvailable || createdOrgIds.length === 0) return;
-
-    // Clean up test entities in strict reverse dependency order
-    for (const orgId of createdOrgIds) {
-      try {
-        const projects = await prisma.project.findMany({ where: { orgId } });
-        const projectIds = projects.map((p) => p.id);
-
-        const envs = await prisma.environment.findMany({ where: { projectId: { in: projectIds } } });
-        const envIds = envs.map((e) => e.id);
-
-        const flags = await prisma.flag.findMany({ where: { projectId: { in: projectIds } } });
-        const flagIds = flags.map((f) => f.id);
-
-        const configs = await prisma.flagEnvironmentConfig.findMany({
-          where: { flagId: { in: flagIds } },
-        });
-        const configIds = configs.map((c) => c.id);
-
-        // 1. Revisions
-        await prisma.flagConfigRevision.deleteMany({
-          where: { flagEnvConfigId: { in: configIds } },
-        });
-
-        // 2. Audit logs
-        await prisma.auditLog.deleteMany({ where: { orgId } });
-
-        // 3. API Keys
-        await prisma.apiKey.deleteMany({ where: { environmentId: { in: envIds } } });
-
-        // 4. Configs
-        await prisma.flagEnvironmentConfig.deleteMany({ where: { id: { in: configIds } } });
-
-        // 5. Flags
-        await prisma.flag.deleteMany({ where: { id: { in: flagIds } } });
-
-        // 6. Environments
-        await prisma.environment.deleteMany({ where: { id: { in: envIds } } });
-
-        // 7. Projects
-        await prisma.project.deleteMany({ where: { id: { in: projectIds } } });
-
-        // 8. Memberships
-        await prisma.membership.deleteMany({ where: { orgId } });
-
-        // 9. Organizations
-        await prisma.organization.deleteMany({ where: { id: orgId } });
-      } catch (err) {
-        console.warn(`[Cleanup Warning for Org ${orgId}]:`, err);
-      }
-    }
-
-    // Clean up test users & their refresh tokens
-    if (createdUserIds.length > 0) {
-      try {
-        await prisma.refreshToken.deleteMany({ where: { userId: { in: createdUserIds } } });
-        await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
-      } catch (err) {
-        console.warn('[Cleanup Warning for Users]:', err);
-      }
-    }
+    if (createdOrgIds.length === 0 && createdUserIds.length === 0) return;
+    await cleanupTestOrgsAndUsers(createdOrgIds, createdUserIds);
   });
 
   it('1. Verifies live database connectivity and executes raw Prisma queries', async () => {
-    if (!isDbAvailable) {
-      expect(isDbAvailable).toBe(false);
-      return;
-    }
-
     const res = await prisma.$queryRaw<Array<{ connected: number }>>`SELECT 1 as connected`;
     expect(res).toBeDefined();
     expect(res[0]?.connected).toBe(1);
   });
 
   it('2. Live transactional signup and persistence of User, Organization, and Owner Membership', async () => {
-    if (!isDbAvailable) {
-      console.log('[BLOCKED] Live PostgreSQL integration test skipped: Database container not started.');
-      return;
-    }
-
     const testEmail = `test-int-${randomUUID().slice(0, 8)}@example.com`;
     const signupRes = await authService.signup({
       name: 'Integration User',
@@ -146,11 +69,6 @@ describe('PostgreSQL Live Integration Tests', () => {
   });
 
   it('3. Transaction rollback behaviour: failing mid-transaction writes zero records', async () => {
-    if (!isDbAvailable) {
-      console.log('[BLOCKED] Rollback test skipped: PostgreSQL unavailable.');
-      return;
-    }
-
     const canaryEmail = `canary-${randomUUID().slice(0, 8)}@example.com`;
 
     // Execute an intentionally failing transaction
@@ -175,11 +93,6 @@ describe('PostgreSQL Live Integration Tests', () => {
   });
 
   it('4. Feature flag creation and per-environment configuration persistence', async () => {
-    if (!isDbAvailable) {
-      console.log('[BLOCKED] Flag persistence test skipped: PostgreSQL unavailable.');
-      return;
-    }
-
     const testEmail = `flag-test-${randomUUID().slice(0, 8)}@example.com`;
     const signup = await authService.signup({
       name: 'Flag Tester',
@@ -269,11 +182,6 @@ describe('PostgreSQL Live Integration Tests', () => {
   });
 
   it('5. API key creation and hash storage at rest (plaintext key never stored in PostgreSQL)', async () => {
-    if (!isDbAvailable) {
-      console.log('[BLOCKED] API key test skipped: PostgreSQL unavailable.');
-      return;
-    }
-
     const testEmail = `apikey-test-${randomUUID().slice(0, 8)}@example.com`;
     const signup = await authService.signup({
       name: 'Key Tester',
@@ -306,11 +214,6 @@ describe('PostgreSQL Live Integration Tests', () => {
   });
 
   it('6. Revision and audit log persistence on configuration mutations', async () => {
-    if (!isDbAvailable) {
-      console.log('[BLOCKED] Audit log test skipped: PostgreSQL unavailable.');
-      return;
-    }
-
     const testEmail = `audit-test-${randomUUID().slice(0, 8)}@example.com`;
     const signup = await authService.signup({
       name: 'Audit Tester',
@@ -369,11 +272,6 @@ describe('PostgreSQL Live Integration Tests', () => {
   });
 
   it('7. Live optimistic concurrency: parallel updates with same expectedVersion produce exactly one 200 and one 409', async () => {
-    if (!isDbAvailable) {
-      console.log('[BLOCKED] Concurrency integration test skipped: PostgreSQL unavailable.');
-      return;
-    }
-
     const testEmail = `conc-test-${randomUUID().slice(0, 8)}@example.com`;
     const signup = await authService.signup({
       name: 'Conc User',
@@ -435,11 +333,6 @@ describe('PostgreSQL Live Integration Tests', () => {
   });
 
   it('8. Cross-organization access prevention: Org A cannot read or mutate Org B data', async () => {
-    if (!isDbAvailable) {
-      console.log('[BLOCKED] Cross-organization test skipped: PostgreSQL unavailable.');
-      return;
-    }
-
     const userA = await authService.signup({
       name: 'Alice OrgA',
       email: `alice-${randomUUID().slice(0, 8)}@org-a.com`,
