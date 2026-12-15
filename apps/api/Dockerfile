@@ -32,6 +32,7 @@ COPY --from=builder /app/packages/eval-core/dist ./packages/eval-core/dist
 COPY --from=builder /app/apps/api/package.json ./apps/api/package.json
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --from=builder /app/apps/api/prisma ./apps/api/prisma
+COPY scripts/docker-migrate.mjs ./scripts/docker-migrate.mjs
 
 USER switchyard
 EXPOSE 4000
@@ -39,4 +40,4 @@ EXPOSE 4000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:4000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-CMD ["sh", "-c", "npx --workspace=@switchyard/api prisma migrate deploy && node apps/api/dist/index.js"]
+CMD ["node", "apps/api/dist/index.js"]

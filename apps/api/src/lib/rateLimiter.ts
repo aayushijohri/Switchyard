@@ -166,8 +166,10 @@ export function createSharedRateLimiter(options: {
 }
 
 /**
- * 10 requests per 15 minutes per trusted IP AND normalized target email for auth routes.
- * Prevents rotating X-Forwarded-For headers from bypassing account brute-force limits.
+ * Auth brute-force and CPU exhaustion guard:
+ * - Keys by `(trustedIp, normalizedEmail)` (max 10 per 15m) so attackers on another IP
+ *   cannot lock out a legitimate victim account via unauthenticated email-targeted DoS.
+ * - Also enforces a bounded per-IP cap (max 25 per 15m) to prevent bcrypt CPU exhaustion across many emails.
  */
 export const authRateLimiter = createSharedRateLimiter({
   windowMs: 15 * 60 * 1000,
@@ -179,28 +181,167 @@ export const authRateLimiter = createSharedRateLimiter({
     const keys = [`auth:ip:${routeKey}:${ip}`];
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     if (email && email.length <= 254) {
-      keys.push(`auth:acct:${routeKey}:${email}`);
+      keys.push(`auth:ip_acct:${routeKey}:${ip}:${email}`);
     }
     return keys;
   },
-  message: 'Too many authentication attempts. Please try again after 15 minutes.',
+  message: 'Too many authentication attempts from this address. Please try again after 15 minutes.',
 });
 
-export const sdkSnapshotRateLimiter = createSharedRateLimiter({
+/**
+ * Abuse protection for refresh, logout, and organization switching routes (60 req / 15m per IP).
+ */
+export const authSessionRateLimiter = createSharedRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  keyPrefix: 'auth_sess',
+  message: 'Too many session requests. Please try again later.',
+});
+
+export const sdkPreAuthLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 1200,
+  message: 'Too many requests from this address; slow down and retry later',
+});
+
+interface BatchedBucketState {
+  syncedTotal: number;
+  pendingDelta: number;
+  resetAt: number;
+  lastSyncedAt: number;
+}
+
+/**
+ * High-throughput cross-instance SDK rate limiter keyed by authenticated `sdkKey.id`.
+ * Keeps request counters in a bounded LRU map and synchronizes batched deltas to PostgreSQL
+ * `rate_limit_buckets` periodically (`syncIntervalMs`) or every `syncBatchSize` calls
+ * (tightening to 1 near 90% of `max`), eliminating a synchronous DB write on every SDK call
+ * while converging accurately across multiple API instances.
+ */
+export function createBatchedSharedRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  keyPrefix: string;
+  syncIntervalMs?: number;
+  syncBatchSize?: number;
+  message?: string;
+}) {
+  const {
+    windowMs,
+    max,
+    keyPrefix,
+    syncIntervalMs = 2000,
+    syncBatchSize = Math.max(2, Math.floor(max / 20)),
+    message = 'Too many SDK requests; slow down and retry later',
+  } = options;
+
+  const localStates = new Map<string, BatchedBucketState>();
+
+  function getOrResetState(bucketKey: string, nowMs: number): BatchedBucketState {
+    const existing = localStates.get(bucketKey);
+    if (existing && existing.resetAt > nowMs) {
+      return existing;
+    }
+    if (localStates.size >= MAX_RATE_LIMIT_ENTRIES) {
+      const oldest = localStates.keys().next().value;
+      if (oldest !== undefined) localStates.delete(oldest);
+    }
+    const fresh: BatchedBucketState = {
+      syncedTotal: 0,
+      pendingDelta: 0,
+      resetAt: nowMs + windowMs,
+      lastSyncedAt: 0,
+    };
+    localStates.set(bucketKey, fresh);
+    return fresh;
+  }
+
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (process.env.NODE_ENV === 'test' && !req.headers['x-test-rate-limit']) {
+      return next();
+    }
+
+    const sdkKeyId = (req as any).sdkKey?.id as string | undefined;
+    const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    const subject = sdkKeyId ? `key:${sdkKeyId}` : `ip:${ip}`;
+    const bucketKey = `${keyPrefix}:${subject}`;
+    const nowMs = Date.now();
+    const state = getOrResetState(bucketKey, nowMs);
+
+    if (state.syncedTotal + state.pendingDelta >= max) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((state.resetAt - nowMs) / 1000));
+      res.setHeader('Retry-After', retryAfterSeconds.toString());
+      return next(new RateLimitedError(message));
+    }
+
+    state.pendingDelta += 1;
+    const estimatedTotal = state.syncedTotal + state.pendingDelta;
+    const nearCeiling = estimatedTotal >= Math.floor(max * 0.75);
+    const shouldSync =
+      state.pendingDelta >= syncBatchSize ||
+      nearCeiling ||
+      nowMs - state.lastSyncedAt >= syncIntervalMs;
+
+    if (!shouldSync) {
+      return next();
+    }
+
+    const deltaToFlush = state.pendingDelta;
+    state.pendingDelta = 0;
+    state.lastSyncedAt = nowMs;
+    const nextResetAt = new Date(nowMs + windowMs);
+
+    try {
+      const rows = await prisma.$queryRaw<Array<{ count: number; reset_at: Date }>>`
+        INSERT INTO rate_limit_buckets (key, count, reset_at)
+        VALUES (${bucketKey}, ${deltaToFlush}, ${nextResetAt})
+        ON CONFLICT (key) DO UPDATE
+        SET
+          count = CASE
+            WHEN rate_limit_buckets.reset_at <= NOW() THEN ${deltaToFlush}
+            ELSE rate_limit_buckets.count + ${deltaToFlush}
+          END,
+          reset_at = CASE
+            WHEN rate_limit_buckets.reset_at <= NOW() THEN ${nextResetAt}
+            ELSE rate_limit_buckets.reset_at
+          END
+        RETURNING count, reset_at;
+      `;
+
+      const row = rows[0];
+      if (row) {
+        state.syncedTotal = Number(row.count);
+        state.resetAt = new Date(row.reset_at).getTime();
+        if (state.syncedTotal > max) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((state.resetAt - Date.now()) / 1000));
+          res.setHeader('Retry-After', retryAfterSeconds.toString());
+          return next(new RateLimitedError(message));
+        }
+      }
+    } catch {
+      // Degrade gracefully to local counters during transient DB hiccups
+      state.syncedTotal += deltaToFlush;
+    }
+
+    return next();
+  };
+}
+
+export const sdkSnapshotRateLimiter = createBatchedSharedRateLimiter({
   windowMs: 60 * 1000,
   max: 300,
   keyPrefix: 'sdk_snap',
   message: 'Too many SDK snapshot requests; slow down and retry later',
 });
 
-export const sdkEvaluateRateLimiter = createSharedRateLimiter({
+export const sdkEvaluateRateLimiter = createBatchedSharedRateLimiter({
   windowMs: 60 * 1000,
   max: 600,
   keyPrefix: 'sdk_eval',
   message: 'Too many SDK evaluation requests; slow down and retry later',
 });
 
-export const sdkIngestionRateLimiter = createSharedRateLimiter({
+export const sdkIngestionRateLimiter = createBatchedSharedRateLimiter({
   windowMs: 60 * 1000,
   max: 120,
   keyPrefix: 'sdk_ingest',

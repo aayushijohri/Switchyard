@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Plus, Search, Tag, Copy, Check, Archive, RotateCcw, Lock, Flag } from 'lucide-react';
+import { Plus, Search, Tag, Copy, Check, Archive, RotateCcw, Lock, Flag, ShieldAlert } from 'lucide-react';
 import { apiRequest } from '../lib/api.js';
+import { useAuth } from '../lib/authContext.js';
 import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import { Button } from '../components/ui/Button.js';
 import { Badge } from '../components/ui/Badge.js';
@@ -16,6 +17,7 @@ import { CreateFlagModal } from './CreateFlagModal.js';
 
 export const FlagsListPage: React.FC = () => {
   const { projectKey } = useResolvedProjectKey();
+  const { role } = useAuth();
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
@@ -38,6 +40,7 @@ export const FlagsListPage: React.FC = () => {
     requiresApproval: boolean;
   } | null>(null);
   const [toggleComment, setToggleComment] = useState('');
+  const [useEmergencyBreakGlass, setUseEmergencyBreakGlass] = useState(false);
 
   const { data: envsData } = useQuery({
     queryKey: ['environments', projectKey],
@@ -85,6 +88,7 @@ export const FlagsListPage: React.FC = () => {
       expectedVersion,
       comment,
       requiresApproval,
+      emergencyDisable,
     }: {
       flagKey: string;
       envKey: string;
@@ -92,8 +96,9 @@ export const FlagsListPage: React.FC = () => {
       expectedVersion: number;
       comment?: string;
       requiresApproval: boolean;
+      emergencyDisable?: boolean;
     }) => {
-      if (requiresApproval) {
+      if (requiresApproval && !emergencyDisable) {
         const flagRes = await apiRequest<any>(`/api/projects/${projectKey}/flags/${flagKey}`);
         const envCfg = flagRes.environments?.[envKey]?.config;
         return await apiRequest(`/api/projects/${projectKey}/approvals`, {
@@ -115,14 +120,16 @@ export const FlagsListPage: React.FC = () => {
           body: JSON.stringify({
             enabled,
             expectedVersion,
-            comment,
+            ...(emergencyDisable ? { emergencyDisable: true, reason: comment } : { comment }),
           }),
         }
       );
     },
     onSuccess: (_res, vars) => {
       setBannerError(null);
-      if (vars.requiresApproval) {
+      if (vars.emergencyDisable) {
+        setBannerSuccess(`Emergency kill switch disabled '${vars.flagKey}' in ${vars.envKey} (audited break-glass).`);
+      } else if (vars.requiresApproval) {
         setBannerSuccess(`Approval request submitted for '${vars.flagKey}' in ${vars.envKey}.`);
         queryClient.invalidateQueries({ queryKey: ['approvals', projectKey] });
       } else {
@@ -160,6 +167,7 @@ export const FlagsListPage: React.FC = () => {
 
     if (envKey === 'production' || requiresApproval) {
       setToggleComment('');
+      setUseEmergencyBreakGlass(false);
       setPendingToggle({
         flagKey,
         envKey,
@@ -181,6 +189,13 @@ export const FlagsListPage: React.FC = () => {
   const confirmToggle = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pendingToggle) return;
+    const isBreakGlass = Boolean(
+      useEmergencyBreakGlass && pendingToggle.requiresApproval && !pendingToggle.nextEnabled && role === 'owner'
+    );
+    if (isBreakGlass && toggleComment.trim().length < 5) {
+      setBannerError('Emergency break-glass disable requires an audit reason of at least 5 characters.');
+      return;
+    }
     toggleMutation.mutate({
       flagKey: pendingToggle.flagKey,
       envKey: pendingToggle.envKey,
@@ -188,6 +203,7 @@ export const FlagsListPage: React.FC = () => {
       expectedVersion: pendingToggle.expectedVersion,
       comment: toggleComment.trim() || undefined,
       requiresApproval: pendingToggle.requiresApproval,
+      emergencyDisable: isBreakGlass,
     });
     setPendingToggle(null);
   };
@@ -447,33 +463,62 @@ export const FlagsListPage: React.FC = () => {
         isOpen={Boolean(pendingToggle)}
         onClose={() => setPendingToggle(null)}
         title={
-          pendingToggle?.requiresApproval
+          useEmergencyBreakGlass && pendingToggle?.requiresApproval && !pendingToggle?.nextEnabled
+            ? `Emergency Kill Switch (${pendingToggle.envKey})`
+            : pendingToggle?.requiresApproval
             ? `Submit Approval Request (${pendingToggle.envKey})`
             : `Confirm ${pendingToggle?.envKey} Toggle`
         }
         description={
-          pendingToggle?.requiresApproval
+          useEmergencyBreakGlass && pendingToggle?.requiresApproval && !pendingToggle?.nextEnabled
+            ? 'Immediate owner break-glass disable bypassing approval policy. Strictly logged in immutable audit history.'
+            : pendingToggle?.requiresApproval
             ? `${pendingToggle.envKey} requires peer approval before changes take effect.`
             : 'Changing live flag state impacts connected SDK snapshots on the next refresh cycle.'
         }
       >
         <form onSubmit={confirmToggle} className="space-y-4">
-          <NoticeBanner variant="warning">
+          <NoticeBanner variant={useEmergencyBreakGlass ? 'danger' : 'warning'}>
             <span className="font-mono font-semibold">{pendingToggle?.flagKey}</span> will be set to{' '}
             <strong className="font-mono">{pendingToggle?.nextEnabled ? 'ON' : 'OFF'}</strong> in{' '}
             <span className="font-mono">{pendingToggle?.envKey}</span>.
           </NoticeBanner>
 
+          {pendingToggle?.requiresApproval && !pendingToggle?.nextEnabled && role === 'owner' && (
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-danger/10 border border-danger/30 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={useEmergencyBreakGlass}
+                onChange={(e) => setUseEmergencyBreakGlass(e.target.checked)}
+                className="mt-0.5 accent-danger"
+              />
+              <span className="space-y-0.5">
+                <span className="font-semibold text-danger flex items-center gap-1.5">
+                  <ShieldAlert size={13} /> Execute Emergency Kill Switch immediately (Owner break-glass)
+                </span>
+                <span className="block text-text-2">
+                  Disables this flag right away without waiting for peer approval. Audit log records your identity and reason.
+                </span>
+              </span>
+            </label>
+          )}
+
           <div>
             <label className="block text-xs font-medium text-text-2 mb-1">
-              Change Reason {pendingToggle?.requiresApproval && <span className="text-danger">*</span>}
+              {useEmergencyBreakGlass ? 'Incident / Break-Glass Reason (min 5 chars)' : 'Change Reason'}{' '}
+              {(pendingToggle?.requiresApproval || useEmergencyBreakGlass) && <span className="text-danger">*</span>}
             </label>
             <input
               type="text"
               value={toggleComment}
               onChange={(e) => setToggleComment(e.target.value)}
-              placeholder="e.g. Emergency kill switch or progressive rollout toggle"
-              required={pendingToggle?.requiresApproval}
+              placeholder={
+                useEmergencyBreakGlass
+                  ? 'e.g. Incident #412: elevated checkout 5xx errors'
+                  : 'e.g. Emergency kill switch or progressive rollout toggle'
+              }
+              required={pendingToggle?.requiresApproval || useEmergencyBreakGlass}
+              minLength={useEmergencyBreakGlass ? 5 : undefined}
               className="w-full h-8 px-2.5 bg-bg-2 border border-border rounded-md text-xs text-text-1 focus:outline-none focus:border-accent"
             />
           </div>
@@ -483,7 +528,11 @@ export const FlagsListPage: React.FC = () => {
               Cancel
             </Button>
             <Button type="submit" variant={pendingToggle?.nextEnabled ? 'primary' : 'danger'}>
-              {pendingToggle?.requiresApproval ? 'Submit for Approval' : 'Confirm Toggle'}
+              {useEmergencyBreakGlass && !pendingToggle?.nextEnabled
+                ? 'Execute Emergency Disable'
+                : pendingToggle?.requiresApproval
+                ? 'Submit for Approval'
+                : 'Confirm Toggle'}
             </Button>
           </div>
         </form>

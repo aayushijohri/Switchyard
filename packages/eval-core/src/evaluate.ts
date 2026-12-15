@@ -17,19 +17,28 @@ export type VariantLookup = { found: true; value: unknown } | { found: false };
 /**
  * Looks up a variant explicitly so valid JSON null values can be distinguished from missing variants.
  */
+function cloneVariantValue<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  return structuredClone(value);
+}
+
 export function lookupVariant(variants: FlagDefinition['variants'], variantKey: string): VariantLookup {
   if (!variantKey) {
     return { found: false };
   }
   if (Array.isArray(variants)) {
     const found = variants.find((v) => v && typeof v === 'object' && v.key === variantKey);
-    return found && found.value !== undefined ? { found: true, value: found.value } : { found: false };
+    return found && found.value !== undefined
+      ? { found: true, value: cloneVariantValue(found.value) }
+      : { found: false };
   }
   if (variants && typeof variants === 'object') {
     if (Object.prototype.hasOwnProperty.call(variants, variantKey)) {
       const value = (variants as Record<string, unknown>)[variantKey];
       if (value !== undefined) {
-        return { found: true, value };
+        return { found: true, value: cloneVariantValue(value) };
       }
     }
   }

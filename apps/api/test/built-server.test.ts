@@ -1,28 +1,38 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import { existsSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FlagEnvironmentConfigSchema } from '@switchyard/eval-core';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const builtAppPath = resolve(__dirname, '../dist/app.js');
 const builtErrorHandlerPath = resolve(__dirname, '../dist/lib/errorHandler.js');
+const builtAppUrl = pathToFileURL(builtAppPath).href;
+const builtErrorHandlerUrl = pathToFileURL(builtErrorHandlerPath).href;
 
 describe('Built Server Verification (compiled dist ESM + @switchyard/eval-core ESM)', () => {
+  let createApp!: () => any;
+  let errorHandler!: (err: unknown, req: any, res: any, next: () => void) => void;
+
+  beforeAll(async () => {
+    const appMod = await import(builtAppUrl);
+    const errMod = await import(builtErrorHandlerUrl);
+    createApp = appMod.createApp;
+    errorHandler = errMod.errorHandler;
+  }, 60000);
+
   it('compiled dist artifacts exist for the API server', () => {
     expect(existsSync(builtAppPath)).toBe(true);
     expect(existsSync(builtErrorHandlerPath)).toBe(true);
   });
 
-  it('built Express app sets trust proxy to false by default', async () => {
-    const { createApp } = await import(builtAppPath);
+  it('built Express app sets trust proxy to false by default', () => {
     const app = createApp();
     expect(app.get('trust proxy')).toBe(false);
   });
 
-  it('built API errorHandler recognizes ZodError thrown by @switchyard/eval-core and returns 422', async () => {
-    const { errorHandler } = await import(builtErrorHandlerPath);
+  it('built API errorHandler recognizes ZodError thrown by @switchyard/eval-core and returns 422', () => {
     let caught: unknown;
     try {
       FlagEnvironmentConfigSchema.parse({
@@ -56,7 +66,6 @@ describe('Built Server Verification (compiled dist ESM + @switchyard/eval-core E
   });
 
   it('built API returns 422 VALIDATION_ERROR on invalid /api/auth/signup body (not 500)', async () => {
-    const { createApp } = await import(builtAppPath);
     const app = createApp();
     const res = await request(app)
       .post('/api/auth/signup')
@@ -68,7 +77,6 @@ describe('Built Server Verification (compiled dist ESM + @switchyard/eval-core E
   });
 
   it('built API returns 413 PAYLOAD_TOO_LARGE on oversized request bodies (>64kb)', async () => {
-    const { createApp } = await import(builtAppPath);
     const app = createApp();
     const oversized = JSON.stringify({ data: 'x'.repeat(80 * 1024) });
     const res = await request(app)
@@ -80,8 +88,7 @@ describe('Built Server Verification (compiled dist ESM + @switchyard/eval-core E
     expect(res.body.error.code).toBe('PAYLOAD_TOO_LARGE');
   });
 
-  it('built API maps Prisma P2002 unique violation to 409 CONFLICT and P2003 to 409 RESOURCE_IN_USE', async () => {
-    const { errorHandler } = await import(builtErrorHandlerPath);
+  it('built API maps Prisma P2002 unique violation to 409 CONFLICT and P2003 to 409 RESOURCE_IN_USE', () => {
     const req = { id: 'req_prisma', originalUrl: '/test', method: 'POST' } as any;
 
     const runCase = (code: string) => {

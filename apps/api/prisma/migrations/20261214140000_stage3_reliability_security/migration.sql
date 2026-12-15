@@ -87,7 +87,7 @@ CREATE TRIGGER "audit_logs_append_only"
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'switchyard_app') THEN
-    CREATE ROLE "switchyard_app" WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'switchyard_app_runtime';
+    CREATE ROLE "switchyard_app" WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
   END IF;
 END
 $$;

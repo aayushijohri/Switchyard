@@ -20,27 +20,17 @@ import {
   SegmentDefinition,
 } from '@switchyard/eval-core';
 import { z } from 'zod';
+import {
+  canonicalJsonStringify,
+  collectMissingVariantReferencesFromConfigs,
+  CommitConfigInternalParams,
+  validateFlagConfigReferencesInTx,
+} from './flag-validation.js';
+import { buildFlagLifecycleReport } from './flag-lifecycle.js';
 
 const VariantsUpdateArraySchema = z.array(FlagVariantSchema);
 
-export interface CommitConfigInternalParams {
-  tx: Prisma.TransactionClient;
-  orgId: string;
-  projectId: string;
-  flagId: string;
-  environmentId: string;
-  configId: string;
-  expectedVersion: number;
-  enabled: boolean;
-  config: FlagEnvironmentConfigInput;
-  actorId: string | null;
-  comment?: string;
-  reqId?: string;
-  auditAction?: string;
-  auditMetadata?: Record<string, unknown>;
-  approvalRequestId?: string;
-  systemActor?: string;
-}
+export type { CommitConfigInternalParams };
 
 export class FlagsService {
   public async listFlags(
@@ -290,43 +280,7 @@ export class FlagsService {
     configs: Array<{ config: unknown; environment?: { key: string } }>,
     validKeys: Set<string>
   ): string[] {
-    const issues: string[] = [];
-
-    for (const configRow of configs) {
-      const envPrefix = configRow.environment?.key ? `[${configRow.environment.key}] ` : '';
-      const configData = configRow.config as FlagEnvironmentConfigInput | null | undefined;
-      if (!configData) continue;
-
-      if (configData.offVariant && !validKeys.has(configData.offVariant)) {
-        issues.push(`${envPrefix}offVariant references removed '${configData.offVariant}'`);
-      }
-
-      if (configData.fallthrough?.type === 'variant' && !validKeys.has(configData.fallthrough.variant)) {
-        issues.push(`${envPrefix}fallthrough references removed '${configData.fallthrough.variant}'`);
-      } else if (configData.fallthrough?.type === 'rollout') {
-        for (const v of configData.fallthrough.variations || []) {
-          if (!validKeys.has(v.variant)) {
-            issues.push(`${envPrefix}fallthrough rollout references removed '${v.variant}'`);
-          }
-        }
-      }
-
-      for (const rule of configData.rules || []) {
-        if (rule.serve?.type === 'variant' && !validKeys.has(rule.serve.variant)) {
-          issues.push(`${envPrefix}Rule '${rule.name || rule.id}' references removed '${rule.serve.variant}'`);
-        } else if (rule.serve?.type === 'rollout') {
-          for (const v of rule.serve.variations || []) {
-            if (!validKeys.has(v.variant)) {
-              issues.push(
-                `${envPrefix}Rule '${rule.name || rule.id}' rollout references removed '${v.variant}'`
-              );
-            }
-          }
-        }
-      }
-    }
-
-    return issues;
+    return collectMissingVariantReferencesFromConfigs(configs, validKeys);
   }
 
   public async updateFlag(
@@ -454,7 +408,7 @@ export class FlagsService {
       return nextFlag;
     });
 
-    if (input.variants !== undefined || input.archived !== undefined) {
+    if (input.variants !== undefined || input.archived !== undefined || input.clientVisible !== undefined) {
       for (const env of initialFlag.project.environments) {
         invalidateSnapshotCache(env.id);
       }
@@ -469,66 +423,7 @@ export class FlagsService {
     validatedConfig: FlagEnvironmentConfigInput,
     validVariantKeys: Set<string>
   ): Promise<void> {
-    if (!validVariantKeys.has(validatedConfig.offVariant)) {
-      throw new ValidationError(`offVariant '${validatedConfig.offVariant}' does not exist on flag`);
-    }
-
-    if (validatedConfig.fallthrough.type === 'variant') {
-      if (!validVariantKeys.has(validatedConfig.fallthrough.variant)) {
-        throw new ValidationError(
-          `fallthrough variant '${validatedConfig.fallthrough.variant}' does not exist on flag`
-        );
-      }
-    } else if (validatedConfig.fallthrough.type === 'rollout') {
-      for (const v of validatedConfig.fallthrough.variations) {
-        if (!validVariantKeys.has(v.variant)) {
-          throw new ValidationError(`fallthrough rollout contains non-existent variant '${v.variant}'`);
-        }
-      }
-    }
-
-    const referencedSegments = new Set<string>();
-
-    for (const rule of validatedConfig.rules) {
-      if (rule.serve.type === 'variant' && !validVariantKeys.has(rule.serve.variant)) {
-        throw new ValidationError(`Rule '${rule.id}' serves non-existent variant '${rule.serve.variant}'`);
-      }
-      if (rule.serve.type === 'rollout') {
-        for (const v of rule.serve.variations) {
-          if (!validVariantKeys.has(v.variant)) {
-            throw new ValidationError(`Rule '${rule.id}' rollout contains non-existent variant '${v.variant}'`);
-          }
-        }
-      }
-      for (const clause of rule.clauses) {
-        if (clause.operator === 'segmentMatch' || clause.operator === 'segmentNotMatch') {
-          for (const val of clause.values) {
-            if (typeof val !== 'string' || !val) {
-              throw new ValidationError(`Rule '${rule.id}' segment operator requires valid segment key strings`);
-            }
-            referencedSegments.add(val);
-          }
-        }
-      }
-    }
-
-    if (referencedSegments.size > 0) {
-      const keys = Array.from(referencedSegments);
-      const foundSegments = await tx.segment.findMany({
-        where: {
-          projectId,
-          key: { in: keys },
-          archivedAt: null,
-        },
-        select: { key: true },
-      });
-      const foundSet = new Set(foundSegments.map((s) => s.key));
-      for (const key of keys) {
-        if (!foundSet.has(key)) {
-          throw new ValidationError(`Referenced targeting segment '${key}' does not exist or is archived`);
-        }
-      }
-    }
+    await validateFlagConfigReferencesInTx(tx, projectId, validatedConfig, validVariantKeys);
   }
 
   /**
@@ -552,13 +447,8 @@ export class FlagsService {
       auditMetadata,
       approvalRequestId,
       systemActor,
+      emergencyDisable,
     } = params;
-
-    await assertEnvironmentMutationAuthorizedInTx(tx, {
-      environmentId,
-      approvalRequestId,
-      systemActor,
-    });
 
     const validatedConfig = FlagEnvironmentConfigSchema.parse(config);
 
@@ -568,11 +458,36 @@ export class FlagsService {
       throw new NotFoundError('Flag not found');
     }
 
+    const beforeRow = await tx.flagEnvironmentConfig.findUnique({ where: { id: configId } });
+    const envRow = await tx.environment.findUnique({
+      where: { id: environmentId },
+      select: { id: true, key: true, requireApproval: true },
+    });
+
+    const configUnchanged = beforeRow
+      ? canonicalJsonStringify(beforeRow.config) === canonicalJsonStringify(validatedConfig)
+      : false;
+
+    const authDecision = await assertEnvironmentMutationAuthorizedInTx(tx, {
+      environmentId,
+      approvalRequestId,
+      systemActor,
+      ...(emergencyDisable
+        ? {
+            emergencyDisable: {
+              orgId,
+              actorId: actorId ?? '',
+              enabled,
+              configUnchanged,
+              reason: emergencyDisable.reason,
+            },
+          }
+        : {}),
+    });
+
     const flagVariants = (freshFlag.variants as any[]) || [];
     const validVariantKeys = new Set(flagVariants.map((v) => v.key));
     await this.validateConfigReferencesInTx(tx, projectId, validatedConfig, validVariantKeys);
-
-    const beforeRow = await tx.flagEnvironmentConfig.findUnique({ where: { id: configId } });
 
     const updateResult: any[] = await tx.$queryRaw`
       UPDATE flag_environment_configs
@@ -620,12 +535,30 @@ export class FlagsService {
       WHERE id = ${environmentId}::uuid;
     `;
 
+    const breakGlassMetadata =
+      emergencyDisable !== undefined
+        ? {
+            breakGlass: {
+              approvalBypassed: authDecision.approvalBypassed,
+              environmentRequiresApproval: Boolean(envRow?.requireApproval),
+              actorUserId: actorId,
+              actorRole: 'owner',
+              reason: emergencyDisable.reason,
+              flagId,
+              flagKey: freshFlag.key,
+              environmentId,
+              environmentKey: envRow?.key,
+              timestamp: new Date().toISOString(),
+            },
+          }
+        : {};
+
     await auditService.record(tx, {
       orgId,
       projectId,
       environmentId,
       actorUserId: actorId ?? undefined,
-      action: auditAction,
+      action: emergencyDisable ? 'flag.emergency_disabled' : auditAction,
       entityType: 'flag_env_config',
       entityId: configId,
       before: beforeRow
@@ -636,6 +569,7 @@ export class FlagsService {
         version: updatedRow.version,
         config: updatedRow.config,
         ...(auditMetadata ? { systemContext: auditMetadata } : {}),
+        ...breakGlassMetadata,
       },
       comment,
       requestId: reqId,
@@ -711,7 +645,13 @@ export class FlagsService {
     projectKey: string,
     flagKey: string,
     envKey: string,
-    input: { expectedVersion: number; enabled: boolean; comment?: string },
+    input: {
+      expectedVersion: number;
+      enabled: boolean;
+      emergencyDisable?: boolean;
+      reason?: string;
+      comment?: string;
+    },
     actorId: string,
     reqId?: string
   ) {
@@ -720,26 +660,62 @@ export class FlagsService {
         flag: { key: flagKey, project: { key: projectKey, orgId, archivedAt: null } },
         environment: { key: envKey },
       },
+      include: {
+        flag: true,
+      },
     });
 
     if (!configRow) {
       throw new NotFoundError(`Flag configuration not found`);
     }
 
-    return await this.updateEnvironmentConfig(
-      orgId,
-      projectKey,
-      flagKey,
-      envKey,
-      {
+    const effectiveReason = (input.reason ?? input.comment)?.trim();
+    if (input.emergencyDisable) {
+      if (input.enabled !== false) {
+        throw new ValidationError('emergencyDisable break-glass can only be used when disabling a flag (enabled: false)');
+      }
+      if (!effectiveReason || effectiveReason.length < 5) {
+        throw new ValidationError('Emergency break-glass disable requires an audit reason of at least 5 characters');
+      }
+    }
+
+    const envId = configRow.environmentId;
+    const result = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM flag_environment_configs WHERE id = ${configRow.id}::uuid FOR UPDATE;`;
+      const freshConfig = await tx.flagEnvironmentConfig.findUnique({
+        where: { id: configRow.id },
+      });
+      if (!freshConfig) {
+        throw new NotFoundError('Flag configuration not found');
+      }
+
+      return this.commitConfigInTx({
+        tx,
+        orgId,
+        projectId: configRow.flag.projectId,
+        flagId: configRow.flagId,
+        environmentId: envId,
+        configId: configRow.id,
         expectedVersion: input.expectedVersion,
         enabled: input.enabled,
-        config: configRow.config as any,
-        comment: input.comment || `Kill switch: flag toggled ${input.enabled ? 'ON' : 'OFF'}`,
-      },
-      actorId,
-      reqId
-    );
+        config: freshConfig.config as FlagEnvironmentConfigInput,
+        actorId,
+        comment: input.emergencyDisable
+          ? `EMERGENCY DISABLE: ${effectiveReason}`
+          : input.comment || `Kill switch: flag toggled ${input.enabled ? 'ON' : 'OFF'}`,
+        reqId,
+        ...(input.emergencyDisable ? { emergencyDisable: { reason: effectiveReason! } } : {}),
+      });
+    });
+
+    invalidateSnapshotCache(envId);
+
+    return {
+      version: result.version,
+      enabled: result.enabled,
+      config: result.config,
+      updatedAt: result.updated_at,
+    };
   }
 
   public async getRevisions(
@@ -978,89 +954,13 @@ export class FlagsService {
       scheduleCountByFlag.set(s.flagId, (scheduleCountByFlag.get(s.flagId) || 0) + 1);
     }
 
-    const items = flags.map((flag) => {
-      const evaluationsInWindow = evalCountByFlag.get(flag.id) || 0;
-      const referencedSegments = new Set<string>();
-      let lastConfigUpdatedAt = flag.createdAt;
-      let lastObservedEvalAt: Date | null = null;
-      let anyEnabled = false;
-      let hasRules = false;
-
-      const activityByEnv = new Map(flag.evalActivity.map((a) => [a.environmentId, a.lastEvaluatedAt]));
-      for (const cfg of flag.configs) {
-        if (cfg.updatedAt > lastConfigUpdatedAt) lastConfigUpdatedAt = cfg.updatedAt;
-        const evalAt = activityByEnv.get(cfg.environmentId) ?? cfg.lastEvaluatedAt;
-        if (evalAt && (!lastObservedEvalAt || evalAt > lastObservedEvalAt)) {
-          lastObservedEvalAt = evalAt;
-        }
-        if (cfg.enabled) anyEnabled = true;
-        const rules = (cfg.config as any)?.rules || [];
-        if (rules.length > 0) hasRules = true;
-        for (const r of rules) {
-          for (const c of r.clauses || []) {
-            if (
-              (c.operator === 'segmentMatch' || c.operator === 'segmentNotMatch') &&
-              Array.isArray(c.values)
-            ) {
-              for (const segKey of c.values) referencedSegments.add(String(segKey));
-            }
-          }
-        }
-      }
-
-      const staleByTime = lastConfigUpdatedAt < cutoffDate;
-      const staleByEval = lastObservedEvalAt ? lastObservedEvalAt < cutoffDate : evaluationsInWindow === 0;
-
-      let status: 'archived' | 'stale_candidate' | 'no_telemetry' | 'active';
-      let reason: string;
-
-      if (flag.archivedAt) {
-        status = 'archived';
-        reason = `Archived on ${flag.archivedAt.toISOString().slice(0, 10)}`;
-      } else if (lastObservedEvalAt && lastObservedEvalAt < cutoffDate && staleByTime) {
-        status = 'stale_candidate';
-        reason = `No evaluations observed since ${lastObservedEvalAt.toISOString().slice(0, 10)} and unmodified for > ${staleDays}d`;
-      } else if (!anyEnabled && staleByTime && evaluationsInWindow === 0) {
-        status = 'stale_candidate';
-        reason = `Disabled across all environments and unmodified for > ${staleDays}d`;
-      } else if (evaluationsInWindow === 0 && !lastObservedEvalAt) {
-        status = 'no_telemetry';
-        reason = staleByTime
-          ? `Zero telemetry observed and unmodified for > ${staleDays}d`
-          : 'Zero evaluation telemetry recorded yet';
-      } else if (evaluationsInWindow > 0 || staleByEval === false) {
-        status = 'active';
-        reason = `${evaluationsInWindow} evaluations in last ${staleDays}d`;
-      } else {
-        status = 'stale_candidate';
-        reason = `No recent activity in last ${staleDays}d`;
-      }
-
-      return {
-        id: flag.id,
-        key: flag.key,
-        name: flag.name,
-        kind: flag.kind,
-        owner: flag.creator.name,
-        archivedAt: flag.archivedAt?.toISOString() || null,
-        createdAt: flag.createdAt.toISOString(),
-        lastUpdatedAt: lastConfigUpdatedAt.toISOString(),
-        lastObservedAt: lastObservedEvalAt?.toISOString() || null,
-        evaluationsInWindow,
-        anyEnabled,
-        hasRules,
-        referencedSegments: Array.from(referencedSegments),
-        activeGuardrails: guardrailCountByFlag.get(flag.id) || 0,
-        pendingSchedules: scheduleCountByFlag.get(flag.id) || 0,
-        lifecycleStatus: status,
-        reason,
-      };
-    });
-
-    return {
+    return buildFlagLifecycleReport({
+      flags,
+      evalCountByFlag,
+      guardrailCountByFlag,
+      scheduleCountByFlag,
       staleDays,
-      items,
-    };
+    });
   }
 }
 

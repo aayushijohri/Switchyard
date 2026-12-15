@@ -3,8 +3,7 @@ import { z } from 'zod';
 import { authService } from './auth.service.js';
 import { orgsService } from '../orgs/orgs.service.js';
 import { requireAuth } from '../../lib/auth-middleware.js';
-import { authRateLimiter } from '../../lib/rateLimiter.js';
-
+import { authRateLimiter, authSessionRateLimiter } from '../../lib/rateLimiter.js';
 import { BCRYPT_MAX_PASSWORD_BYTES } from './tokens.js';
 
 export const authRouter = Router();
@@ -33,6 +32,15 @@ const LoginSchema = z.object({
       `Password must be at most ${BCRYPT_MAX_PASSWORD_BYTES} bytes`
     ),
   orgId: z.string().uuid().optional(),
+});
+
+const SelectOrgSchema = z.object({
+  selectionToken: z.string().min(20),
+  orgId: z.string().uuid(),
+});
+
+const SwitchOrgSchema = z.object({
+  orgId: z.string().uuid(),
 });
 
 const isProduction = process.env.NODE_ENV === 'production';
@@ -65,6 +73,8 @@ authRouter.post('/signup', authRateLimiter, async (req: Request, res: Response, 
     res.status(201).json({
       user: result.user,
       organization: result.organization,
+      organizations: result.organizations,
+      role: result.role,
       accessToken: result.accessToken,
     });
   } catch (err) {
@@ -76,11 +86,23 @@ authRouter.post('/login', authRateLimiter, async (req: Request, res: Response, n
   try {
     const validated = LoginSchema.parse(req.body);
     const result = await authService.login(validated);
-    setRefreshCookie(res, result.refreshToken);
 
+    if (result.requiresOrgSelection) {
+      res.status(200).json({
+        requiresOrgSelection: true,
+        selectionToken: result.selectionToken,
+        user: result.user,
+        organizations: result.organizations,
+      });
+      return;
+    }
+
+    setRefreshCookie(res, result.refreshToken);
     res.json({
+      requiresOrgSelection: false,
       user: result.user,
       organization: result.organization,
+      organizations: result.organizations,
       role: result.role,
       accessToken: result.accessToken,
     });
@@ -89,7 +111,50 @@ authRouter.post('/login', authRateLimiter, async (req: Request, res: Response, n
   }
 });
 
-authRouter.post('/refresh', async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/select-org', authRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { selectionToken, orgId } = SelectOrgSchema.parse(req.body);
+    const result = await authService.completeOrgLogin(selectionToken, orgId);
+    setRefreshCookie(res, result.refreshToken);
+
+    res.json({
+      requiresOrgSelection: false,
+      user: result.user,
+      organization: result.organization,
+      organizations: result.organizations,
+      role: result.role,
+      accessToken: result.accessToken,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+authRouter.post(
+  '/switch-org',
+  authSessionRateLimiter,
+  requireAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { orgId } = SwitchOrgSchema.parse(req.body);
+      const currentCookie = req.cookies?.switchyard_refresh_token;
+      const result = await authService.switchOrg(req.userId!, orgId, currentCookie);
+      setRefreshCookie(res, result.refreshToken);
+
+      res.json({
+        user: result.user,
+        organization: result.organization,
+        organizations: result.organizations,
+        role: result.role,
+        accessToken: result.accessToken,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+authRouter.post('/refresh', authSessionRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const token = req.cookies?.switchyard_refresh_token;
     const result = await authService.refresh(token);
@@ -97,6 +162,9 @@ authRouter.post('/refresh', async (req: Request, res: Response, next: NextFuncti
 
     res.json({
       accessToken: result.accessToken,
+      organization: result.organization,
+      organizations: result.organizations,
+      role: result.role,
     });
   } catch (err) {
     clearRefreshCookie(res);
@@ -104,7 +172,7 @@ authRouter.post('/refresh', async (req: Request, res: Response, next: NextFuncti
   }
 });
 
-authRouter.post('/logout', async (req: Request, res: Response, next: NextFunction) => {
+authRouter.post('/logout', authSessionRateLimiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const token = req.cookies?.switchyard_refresh_token;
     await authService.logout(token);

@@ -320,6 +320,8 @@ export class SwitchyardClient {
   public async reportTelemetry(input: {
     flagKey: string;
     metricName: 'error_rate' | 'latency_p95_ms' | 'evaluation_error_rate';
+    reporterId?: string;
+    variantKey?: string;
     value: number;
     sampleSize: number;
     histogramBuckets?: { alpha?: number; buckets: Record<string, number> };
@@ -424,6 +426,17 @@ export class SwitchyardClient {
 
       const nextFlags = new Map<string, FlagDefinition>();
       for (const [key, flag] of Object.entries(data.flags)) {
+        if (
+          !flag ||
+          typeof flag !== 'object' ||
+          typeof flag.key !== 'string' ||
+          typeof flag.enabled !== 'boolean' ||
+          typeof flag.offVariant !== 'string' ||
+          !flag.fallthrough
+        ) {
+          this.onError?.(new Error(`Skipped malformed flag definition '${key}' in snapshot payload`));
+          continue;
+        }
         nextFlags.set(key, flag);
       }
 

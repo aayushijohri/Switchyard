@@ -83,7 +83,13 @@ export async function apiRequest<T = any>(
   });
 
   // Handle 401 with single-flight refresh and replay
-  if (res.status === 401 && !path.includes('/api/auth/login') && !path.includes('/api/auth/signup') && !path.includes('/api/auth/refresh')) {
+  if (
+    res.status === 401 &&
+    !path.includes('/api/auth/login') &&
+    !path.includes('/api/auth/select-org') &&
+    !path.includes('/api/auth/signup') &&
+    !path.includes('/api/auth/refresh')
+  ) {
     const newToken = await performRefresh();
     if (newToken) {
       headers['Authorization'] = `Bearer ${newToken}`;

@@ -25,7 +25,7 @@ import {
 import { useAuth } from '../../lib/authContext.js';
 import { useResolvedProjectKey } from '../../lib/useProjectContext.js';
 import { DEMO_URL } from '../../lib/env.js';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiRequest } from '../../lib/api.js';
 import { Modal } from '../ui/Modal.js';
 import { Input } from '../ui/Input.js';
@@ -34,9 +34,10 @@ import { SwitchyardMark } from '../ui/SwitchyardMark.js';
 import { QueryErrorState } from '../ui/QueryState.js';
 
 export const AppShell: React.FC = () => {
-  const { user, organization, role, logout } = useAuth();
+  const { user, organization, organizations, role, switchOrg, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const queryClient = useQueryClient();
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     try {
@@ -144,19 +145,46 @@ export const AppShell: React.FC = () => {
     <>
       <div className="flex-1 overflow-y-auto">
         {/* Organization Header */}
-        <div className="h-12 border-b border-border flex items-center justify-between gap-2 px-3.5 pr-10 lg:pr-3.5">
-          <Link to={`/p/${currentProjectKey}/overview`} className="flex items-center gap-2.5 overflow-hidden">
-            <SwitchyardMark size={24} />
-            <div className="flex flex-col min-w-0">
-              <span className="font-semibold text-xs tracking-tight truncate text-text-1 leading-tight">
-                {organization?.name || 'Switchyard'}
-              </span>
-              <span className="text-[10px] font-mono text-text-3 leading-none">control-plane</span>
+        <div className="border-b border-border px-3.5 py-2.5 pr-10 lg:pr-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Link to={`/p/${currentProjectKey}/overview`} className="flex items-center gap-2.5 overflow-hidden">
+              <SwitchyardMark size={24} />
+              <div className="flex flex-col min-w-0">
+                <span className="font-semibold text-xs tracking-tight truncate text-text-1 leading-tight">
+                  {organization?.name || 'Switchyard'}
+                </span>
+                <span className="text-[10px] font-mono text-text-3 leading-none">control-plane</span>
+              </div>
+            </Link>
+            <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-bg-2 border border-border text-text-3 flex-shrink-0">
+              {role}
+            </span>
+          </div>
+
+          {organizations.length > 1 && organization && (
+            <div className="relative">
+              <select
+                aria-label="Select active organization"
+                value={organization.id}
+                onChange={async (e) => {
+                  const nextOrgId = e.target.value;
+                  if (!nextOrgId || nextOrgId === organization.id) return;
+                  await switchOrg(nextOrgId);
+                  queryClient.clear();
+                  setMobileMenuOpen(false);
+                  navigate('/app');
+                }}
+                className="w-full h-7 pl-2 pr-6 bg-bg-2 border border-border rounded text-[11px] text-text-1 font-medium focus:outline-none focus:border-accent appearance-none cursor-pointer"
+              >
+                {organizations.map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.name} ({org.role})
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={12} className="absolute right-2 top-2 text-text-3 pointer-events-none" />
             </div>
-          </Link>
-          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-bg-2 border border-border text-text-3 flex-shrink-0">
-            {role}
-          </span>
+          )}
         </div>
 
         {/* Project Switcher */}

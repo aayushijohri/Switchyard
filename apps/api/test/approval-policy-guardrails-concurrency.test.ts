@@ -49,6 +49,9 @@ describe('Stage 2 Integration — Approval Enforcement, Guardrail Rollback & Re-
       data: { userId: user.id, orgId, role },
     });
     const login = await authService.login({ email, password: 'StrongPassword123!', orgId });
+    if (login.requiresOrgSelection) {
+      throw new Error('Unexpected multi-org selection');
+    }
     return {
       user,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.accessToken}` },

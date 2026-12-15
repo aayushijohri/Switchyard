@@ -838,4 +838,27 @@ describe('Evaluation Engine (evaluate.ts)', () => {
       }).success
     ).toBe(true);
   });
+
+  it('29. Defensive cloning: mutating returned JSON variant value never corrupts subsequent evaluations', () => {
+    const jsonFlag: FlagDefinition = {
+      key: 'shipping-options',
+      kind: 'json',
+      salt: 'json-clone-salt',
+      enabled: true,
+      offVariant: 'std',
+      variants: [
+        { key: 'std', value: { express: false, tiers: ['standard'] } },
+        { key: 'fast', value: { express: true, tiers: ['standard', 'overnight'] } },
+      ],
+      rules: [],
+      fallthrough: { type: 'variant', variant: 'fast' },
+    };
+
+    const res1 = evaluate(jsonFlag, { key: 'user-1' });
+    (res1.value as { express: boolean; tiers: string[] }).express = false;
+    (res1.value as { express: boolean; tiers: string[] }).tiers.push('mutated');
+
+    const res2 = evaluate(jsonFlag, { key: 'user-2' });
+    expect(res2.value).toEqual({ express: true, tiers: ['standard', 'overnight'] });
+  });
 });

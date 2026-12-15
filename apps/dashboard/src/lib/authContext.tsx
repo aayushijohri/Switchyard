@@ -13,13 +13,30 @@ export interface Organization {
   slug: string;
 }
 
+export interface OrganizationSummary extends Organization {
+  role: string;
+}
+
+export type LoginFlowOutcome =
+  | {
+      requiresOrgSelection: true;
+      selectionToken: string;
+      organizations: OrganizationSummary[];
+    }
+  | {
+      requiresOrgSelection: false;
+    };
+
 export interface AuthContextType {
   user: User | null;
   organization: Organization | null;
+  organizations: OrganizationSummary[];
   role: string | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (data: any) => Promise<void>;
+  login: (data: { email: string; password: string; orgId?: string }) => Promise<LoginFlowOutcome>;
+  selectOrg: (selectionToken: string, orgId: string) => Promise<void>;
+  switchOrg: (orgId: string) => Promise<void>;
   signup: (data: any) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -29,6 +46,7 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [organization, setOrganization] = useState<Organization | null>(null);
+  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
   const [role, setRole] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -43,6 +61,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!active) return;
           setUser(me.user);
           setOrganization(me.organization);
+          setOrganizations(
+            Array.isArray(me.organizations)
+              ? me.organizations
+              : me.organization
+              ? [{ ...me.organization, role: me.role }]
+              : []
+          );
           setRole(me.role);
         }
       } catch {
@@ -58,15 +83,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = async (data: any) => {
+  const applySessionPayload = (res: any) => {
+    setAccessToken(res.accessToken);
+    setUser(res.user);
+    setOrganization(res.organization);
+    setOrganizations(
+      Array.isArray(res.organizations)
+        ? res.organizations
+        : res.organization
+        ? [{ ...res.organization, role: res.role || 'owner' }]
+        : []
+    );
+    setRole(res.role || 'owner');
+  };
+
+  const login = async (data: { email: string; password: string; orgId?: string }): Promise<LoginFlowOutcome> => {
     const res = await apiRequest('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(data),
     });
-    setAccessToken(res.accessToken);
-    setUser(res.user);
-    setOrganization(res.organization);
-    setRole(res.role);
+    if (res.requiresOrgSelection) {
+      return {
+        requiresOrgSelection: true,
+        selectionToken: res.selectionToken,
+        organizations: res.organizations || [],
+      };
+    }
+    applySessionPayload(res);
+    return { requiresOrgSelection: false };
+  };
+
+  const selectOrg = async (selectionToken: string, orgId: string): Promise<void> => {
+    const res = await apiRequest('/api/auth/select-org', {
+      method: 'POST',
+      body: JSON.stringify({ selectionToken, orgId }),
+    });
+    applySessionPayload(res);
+  };
+
+  const switchOrg = async (orgId: string): Promise<void> => {
+    const res = await apiRequest('/api/auth/switch-org', {
+      method: 'POST',
+      body: JSON.stringify({ orgId }),
+    });
+    applySessionPayload(res);
   };
 
   const signup = async (data: any) => {
@@ -74,10 +134,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       method: 'POST',
       body: JSON.stringify(data),
     });
-    setAccessToken(res.accessToken);
-    setUser(res.user);
-    setOrganization(res.organization);
-    setRole(res.role || 'owner');
+    applySessionPayload(res);
   };
 
   const logout = async () => {
@@ -89,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAccessToken(null);
       setUser(null);
       setOrganization(null);
+      setOrganizations([]);
       setRole(null);
       window.location.href = '/login';
     }
@@ -99,10 +157,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         organization,
+        organizations,
         role,
         isAuthenticated: !!user,
         isLoading,
         login,
+        selectOrg,
+        switchOrg,
         signup,
         logout,
       }}

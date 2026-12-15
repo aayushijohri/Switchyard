@@ -1,7 +1,13 @@
 {
   "name": "@switchyard/sdk-node",
   "version": "1.0.0",
-  "private": true,
+  "description": "Local-evaluation Node.js SDK for Switchyard with ETag snapshot polling and analytics batching.",
+  "keywords": ["feature-flags", "switchyard", "nodejs", "sdk"],
+  "files": ["dist", "README.md"],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

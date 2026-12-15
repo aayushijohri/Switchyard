@@ -206,6 +206,9 @@ describe('Phase 4 — Product Capabilities Integration Tests', () => {
       data: { userId: editorUser.id, orgId: owner.organization.id, role: 'editor' },
     });
     const editorLogin = await authService.login({ email: editorUser.email, password: 'StrongPassword123!' });
+    if (editorLogin.requiresOrgSelection) {
+      throw new Error('Unexpected multi-org selection');
+    }
 
     const ownerHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${owner.accessToken}` };
     const editorHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${editorLogin.accessToken}` };

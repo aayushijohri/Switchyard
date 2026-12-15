@@ -392,18 +392,16 @@ export class SchedulesService {
       err instanceof ForbiddenError ||
       err instanceof NotFoundError;
 
-    // Exponential backoff (5s, 10s, 20s... capped at 5m) with up to 20% jitter
-    const backoffSeconds = Math.min(5 * Math.pow(2, 1), 300);
-
     await prisma.$transaction(async (tx) => {
       const existingRow = await tx.scheduledChange.findUnique({
         where: { id: scheduleId },
         select: { executionAttempts: true },
       });
       const attemptNum = (existingRow?.executionAttempts ?? 0) + 1;
+      // Exponential backoff (5s, 10s, 20s... capped at 5m) with up to 20% jitter
       const baseDelayMs = Math.min(5000 * Math.pow(2, Math.max(attemptNum - 1, 0)), 300_000);
       const jitterMs = Math.round(Math.random() * Math.min(1000, baseDelayMs * 0.2));
-      const nextAttemptAt = new Date(Date.now() + Math.max(backoffSeconds * 1000, baseDelayMs + jitterMs));
+      const nextAttemptAt = new Date(Date.now() + baseDelayMs + jitterMs);
 
       const updatedRows = await tx.$queryRaw<
         Array<{

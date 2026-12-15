@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Lock, Play } from 'lucide-react';
+import { ArrowLeft, Lock, Play, ShieldAlert } from 'lucide-react';
 import type { EvaluationResult } from '@switchyard/eval-core';
 import { apiRequest } from '../lib/api.js';
+import { useAuth } from '../lib/authContext.js';
 import { useResolvedProjectKey } from '../lib/useProjectContext.js';
 import type {
   DraftTargetingRule,
@@ -49,6 +50,7 @@ interface ConflictDetails {
 
 export const FlagDetailPage: React.FC = () => {
   const { flagKey } = useParams();
+  const { role } = useAuth();
   const { projectKey } = useResolvedProjectKey();
   const queryClient = useQueryClient();
 
@@ -59,6 +61,8 @@ export const FlagDetailPage: React.FC = () => {
   const [draftConfig, setDraftConfig] = useState<FlagEnvironmentConfigState | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
+  const [isEmergencyModalOpen, setIsEmergencyModalOpen] = useState(false);
+  const [emergencyReason, setEmergencyReason] = useState('');
   const [saveComment, setSaveComment] = useState('');
   const [conflictData, setConflictData] = useState<ConflictDetails | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; msg: string } | null>(null);
@@ -180,6 +184,36 @@ export const FlagDetailPage: React.FC = () => {
       } else {
         setFeedback({ type: 'error', msg: err.message || 'Failed to save configuration' });
       }
+    },
+  });
+
+  const emergencyDisableMutation = useMutation({
+    mutationFn: async (reason: string) => {
+      if (!currentEnvState) throw new Error('Environment state missing');
+      return await apiRequest(`/api/projects/${projectKey}/flags/${flagKey}/environments/${activeEnv}/toggle`, {
+        method: 'POST',
+        body: JSON.stringify({
+          expectedVersion: currentEnvState.version,
+          enabled: false,
+          emergencyDisable: true,
+          reason,
+        }),
+      });
+    },
+    onSuccess: () => {
+      setIsEmergencyModalOpen(false);
+      setEmergencyReason('');
+      setIsDirty(false);
+      setFeedback({
+        type: 'success',
+        msg: `Emergency kill switch disabled '${flagKey}' in ${activeEnv}. Break-glass action recorded in immutable audit log.`,
+      });
+      queryClient.invalidateQueries({ queryKey: ['flag', projectKey, flagKey] });
+      queryClient.invalidateQueries({ queryKey: ['flags', projectKey] });
+      queryClient.invalidateQueries({ queryKey: ['revisions', projectKey, flagKey, activeEnv] });
+    },
+    onError: (err: Error) => {
+      setFeedback({ type: 'error', msg: err.message || 'Emergency kill switch failed' });
     },
   });
 
@@ -478,16 +512,33 @@ export const FlagDetailPage: React.FC = () => {
                       : `Circuit broken: 100% of ${activeEnv} evaluations serve offVariant immediately.`}
                   </p>
                 </div>
-                <SwitchToggle
-                  checked={draftEnabled}
-                  tone={activeEnv === 'production' ? 'production' : 'standard'}
-                  ariaLabel="Master environment toggle"
-                  showLabel
-                  onChange={() => {
-                    setDraftEnabled(!draftEnabled);
-                    setIsDirty(true);
-                  }}
-                />
+                <div className="flex items-center gap-2">
+                  {currentEnvState.enabled && role === 'owner' && (
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="sm"
+                      onClick={() => {
+                        setEmergencyReason('');
+                        setIsEmergencyModalOpen(true);
+                      }}
+                      className="gap-1.5"
+                    >
+                      <ShieldAlert size={13} />
+                      <span>Emergency Kill Switch</span>
+                    </Button>
+                  )}
+                  <SwitchToggle
+                    checked={draftEnabled}
+                    tone={activeEnv === 'production' ? 'production' : 'standard'}
+                    ariaLabel="Master environment toggle"
+                    showLabel
+                    onChange={() => {
+                      setDraftEnabled(!draftEnabled);
+                      setIsDirty(true);
+                    }}
+                  />
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-border text-xs">
@@ -735,6 +786,57 @@ export const FlagDetailPage: React.FC = () => {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        isOpen={isEmergencyModalOpen}
+        onClose={() => setIsEmergencyModalOpen(false)}
+        title={`Emergency Kill Switch (${activeEnv})`}
+        description="Immediately disables this flag in this environment, bypassing peer approval if enabled. Restricted to organization owners and permanently audited."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (emergencyReason.trim().length < 5) {
+              setFeedback({ type: 'error', msg: 'Please provide an incident reason (at least 5 characters).' });
+              return;
+            }
+            emergencyDisableMutation.mutate(emergencyReason.trim());
+          }}
+          className="space-y-4"
+        >
+          <NoticeBanner variant="danger">
+            Disabling <strong className="font-mono">{flag.key}</strong> in{' '}
+            <strong className="font-mono">{activeEnv}</strong> immediately reverts connected SDKs to{' '}
+            <span className="font-mono">{offVariantKey}</span>. Existing targeting rules and rollouts are preserved untouched.
+          </NoticeBanner>
+
+          <div>
+            <label htmlFor="emergency-disable-reason" className="block text-xs font-medium text-text-2 mb-1">
+              Incident / Break-Glass Reason (min 5 characters) <span className="text-danger">*</span>
+            </label>
+            <input
+              id="emergency-disable-reason"
+              type="text"
+              required
+              minLength={5}
+              maxLength={200}
+              value={emergencyReason}
+              onChange={(e) => setEmergencyReason(e.target.value)}
+              placeholder="e.g. Incident INC-842: checkout conversion drop detected"
+              className="w-full h-8 px-2.5 bg-bg-2 border border-border rounded-md text-xs text-text-1 focus:outline-none focus:border-accent"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-border">
+            <Button type="button" variant="ghost" onClick={() => setIsEmergencyModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="danger" loading={emergencyDisableMutation.isPending}>
+              Confirm Emergency Disable
+            </Button>
+          </div>
+        </form>
       </Modal>
 
       <Modal

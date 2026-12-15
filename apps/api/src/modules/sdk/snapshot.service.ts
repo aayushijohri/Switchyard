@@ -6,6 +6,7 @@ import {
   CachedSnapshotEntry,
   getCachedSnapshot,
   getLatestVersionCheck,
+  getParsedSnapshotData,
   getSnapshotCacheTtlMs,
   getStaleFallbackSnapshot,
   setCachedSnapshot,
@@ -121,6 +122,8 @@ export class SnapshotService {
 
       const body = JSON.stringify(payload);
       const etag = `"snap-${currentVersion}"`;
+      const allFlagKeys = Object.keys(flagsMap);
+      const clientVisibleFlagKeys = allFlagKeys.filter((k) => flagsMap[k]?.clientVisible !== false);
 
       const newEntry: CachedSnapshotEntry = {
         version: currentVersion,
@@ -128,6 +131,13 @@ export class SnapshotService {
         body,
         etag,
         builtAt: now,
+        parsed: {
+          version: currentVersion,
+          flags: flagsMap,
+          segments: segmentsMap,
+          allFlagKeys,
+          clientVisibleFlagKeys,
+        },
       };
 
       setCachedSnapshot(environmentId, newEntry);
@@ -160,16 +170,11 @@ export class SnapshotService {
   ) {
     const { entry, isStale } = await this.getSnapshot(environmentId);
     const effectiveStale = isStale || Boolean(options?.staleFromAuth);
-    const parsedPayload = JSON.parse(entry.body) as {
-      version: number;
-      flags: Record<string, FlagDefinition>;
-      segments?: Record<string, SegmentDefinition>;
-    };
+    const parsedPayload = getParsedSnapshotData(entry);
 
-    const visibleFlagKeys = Object.keys(parsedPayload.flags).filter((k) => {
-      const flag = parsedPayload.flags[k];
-      return !options?.onlyClientVisible || flag?.clientVisible !== false;
-    });
+    const visibleFlagKeys = options?.onlyClientVisible
+      ? parsedPayload.clientVisibleFlagKeys
+      : parsedPayload.allFlagKeys;
 
     const results: Record<string, { value: unknown; variant: string; reason: unknown }> = {};
     const flagsToEval =

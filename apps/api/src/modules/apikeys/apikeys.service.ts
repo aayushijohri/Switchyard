@@ -61,11 +61,16 @@ export function setApiKeyCacheTtlForTest(ttlMs: number | null): void {
 
 const keyCache = new Map<string, CachedApiKey>();
 const staleAuthCache = new Map<string, CachedApiKey>();
+const invalidKeyCache = new Map<string, number>();
 const lastUsedThrottle = new Map<string, number>();
+
+const SDK_KEY_FORMAT_REGEX = /^sy_(srv|cli)_[A-Za-z0-9]{16,128}$/;
+const INVALID_KEY_NEGATIVE_TTL_MS = 10_000;
 
 export function clearApiKeyCaches(): void {
   keyCache.clear();
   staleAuthCache.clear();
+  invalidKeyCache.clear();
   lastUsedThrottle.clear();
 }
 
@@ -288,8 +293,22 @@ export class ApiKeysService {
       throw new UnauthenticatedError('Missing API key');
     }
 
+    // Fail-fast format check avoids hashing and database lookups for malformed tokens
+    if (!SDK_KEY_FORMAT_REGEX.test(rawKey)) {
+      throw new UnauthenticatedError('Invalid API key');
+    }
+
     const keyHash = createHash('sha256').update(rawKey).digest('hex');
     const now = Date.now();
+
+    const negExpiresAt = invalidKeyCache.get(keyHash);
+    if (negExpiresAt !== undefined) {
+      if (now < negExpiresAt) {
+        throw new UnauthenticatedError('Invalid API key');
+      }
+      invalidKeyCache.delete(keyHash);
+    }
+
     const ttlMs = getApiKeyCacheTtlMs();
 
     const cached = keyCache.get(keyHash);
@@ -314,12 +333,14 @@ export class ApiKeysService {
       if (!keyRecord || keyRecord.environment.project.archivedAt !== null) {
         keyCache.delete(keyHash);
         staleAuthCache.delete(keyHash);
+        setBoundedMap(invalidKeyCache, keyHash, now + INVALID_KEY_NEGATIVE_TTL_MS, MAX_KEY_CACHE_SIZE);
         throw new UnauthenticatedError('Invalid API key');
       }
 
       if (keyRecord.revokedAt !== null) {
         keyCache.delete(keyHash);
         staleAuthCache.delete(keyHash);
+        setBoundedMap(invalidKeyCache, keyHash, now + INVALID_KEY_NEGATIVE_TTL_MS, MAX_KEY_CACHE_SIZE);
         throw new UnauthenticatedError('API key has been revoked');
       }
 

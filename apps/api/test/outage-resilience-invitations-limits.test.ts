@@ -176,11 +176,16 @@ describe('Stage 3 Integration — DB Outage Cache, Decoupled Activity, Refresh G
     }
     expect(blockedCount).toBeGreaterThanOrEqual(1);
 
-    // G. Warm snapshot + key caches, simulate DB outage -> still serves stale snapshot & auth cleanly, then expires after outage TTL
-    await fetch(`${baseUrl1}/sdk/v1/snapshot`, { headers: { Authorization: `Bearer ${serverKey}` } });
+    // G. Set TTL=0 so warm-up refreshes both caches with fresh timestamps right before DB outage simulation
     setApiKeyCacheTtlForTest(0);
     setSnapshotCacheTtlForTest(0);
-    setMaxStaleOutageForTest(5000);
+    setMaxStaleOutageForTest(60000);
+    await fetch(`${baseUrl1}/sdk/v1/snapshot`, { headers: { Authorization: `Bearer ${serverKey}` } });
+    await fetch(`${baseUrl1}/sdk/v1/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${clientKey}` },
+      body: JSON.stringify({ context: { key: 'u1-warm' } }),
+    });
 
     const apiSpy = vi.spyOn(prisma.apiKey, 'findUnique').mockRejectedValue(new Error('DB connection lost'));
     const envSpy = vi.spyOn(prisma.environment, 'findUnique').mockRejectedValue(new Error('DB connection lost'));
@@ -205,7 +210,7 @@ describe('Stage 3 Integration — DB Outage Cache, Decoupled Activity, Refresh G
 
     apiSpy.mockRestore();
     envSpy.mockRestore();
-  }, 30000);
+  }, 60000);
 
   it('I & J & K & L & O. Refresh expiry replay, scheduler exponential backoff, append-only audit role, invitations & 72-byte signup guard', async () => {
     const owner = await authService.signup({

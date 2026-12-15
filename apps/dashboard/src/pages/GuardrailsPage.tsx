@@ -96,6 +96,9 @@ export const GuardrailsPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['guardrails', projectKey] });
       queryClient.invalidateQueries({ queryKey: ['flags', projectKey] });
     },
+    onError: (err: any) => {
+      setEvalBanner(err.message || 'Failed to evaluate guardrail');
+    },
   });
 
   const toggleMutation = useMutation({
@@ -134,6 +137,9 @@ export const GuardrailsPage: React.FC = () => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['guardrails', projectKey] });
+    },
+    onError: (err: any) => {
+      setEvalBanner(err.message || 'Failed to delete guardrail');
     },
   });
 

@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { ForbiddenError } from '../../lib/errors.js';
+import { ForbiddenError, ValidationError } from '../../lib/errors.js';
 import { hasAdminOrOwnerRole } from '../../lib/rbac.js';
 import { FlagEnvironmentConfigInput } from '@switchyard/eval-core';
 
@@ -28,8 +28,15 @@ export async function assertEnvironmentMutationAuthorizedInTx(
     environmentId: string;
     approvalRequestId?: string;
     systemActor?: string;
+    emergencyDisable?: {
+      orgId: string;
+      actorId: string;
+      enabled: boolean;
+      configUnchanged: boolean;
+      reason?: string;
+    };
   }
-): Promise<void> {
+): Promise<{ approvalBypassed: boolean }> {
   await tx.$executeRaw`SELECT id FROM environments WHERE id = ${params.environmentId}::uuid FOR SHARE;`;
 
   const env = await tx.environment.findUnique({
@@ -37,11 +44,37 @@ export async function assertEnvironmentMutationAuthorizedInTx(
     select: { key: true, requireApproval: true },
   });
   if (!env || !env.requireApproval) {
-    return;
+    return { approvalBypassed: false };
   }
 
   if (params.systemActor === 'rollout_guardrail') {
-    return;
+    return { approvalBypassed: false };
+  }
+
+  if (params.emergencyDisable) {
+    const { orgId, actorId, enabled, configUnchanged, reason } = params.emergencyDisable;
+    if (enabled !== false || !configUnchanged) {
+      throw new ForbiddenError(
+        'Emergency break-glass bypass is strictly restricted to disabling an active flag without altering rules or rollouts',
+        'APPROVAL_REQUIRED'
+      );
+    }
+
+    const actorRole = await resolveActorRoleInTx(tx, orgId, actorId);
+    if (actorRole !== 'owner') {
+      throw new ForbiddenError(
+        'Emergency kill-switch bypass in approval-protected environments is restricted to organization owners',
+        'APPROVAL_REQUIRED'
+      );
+    }
+
+    if (!reason || reason.trim().length < 5) {
+      throw new ValidationError(
+        'Emergency break-glass disable requires an audit reason of at least 5 characters'
+      );
+    }
+
+    return { approvalBypassed: true };
   }
 
   if (params.approvalRequestId) {
@@ -54,7 +87,7 @@ export async function assertEnvironmentMutationAuthorizedInTx(
       select: { id: true, expiresAt: true },
     });
     if (req && (!req.expiresAt || req.expiresAt >= new Date())) {
-      return;
+      return { approvalBypassed: false };
     }
   }
 

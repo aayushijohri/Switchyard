@@ -1,9 +1,43 @@
+import { FlagDefinition, SegmentDefinition } from '@switchyard/eval-core';
+
+export interface ParsedSnapshotData {
+  version: number;
+  flags: Record<string, FlagDefinition>;
+  segments: Record<string, SegmentDefinition>;
+  allFlagKeys: string[];
+  clientVisibleFlagKeys: string[];
+}
+
 export interface CachedSnapshotEntry {
   version: number;
   environmentKey: string;
   body: string; // JSON string
   etag: string;
   builtAt: number;
+  parsed?: ParsedSnapshotData;
+}
+
+export function getParsedSnapshotData(entry: CachedSnapshotEntry): ParsedSnapshotData {
+  if (entry.parsed) {
+    return entry.parsed;
+  }
+  const raw = JSON.parse(entry.body) as {
+    version: number;
+    flags: Record<string, FlagDefinition>;
+    segments?: Record<string, SegmentDefinition>;
+  };
+  const flags = raw.flags ?? {};
+  const segments = raw.segments ?? {};
+  const allFlagKeys = Object.keys(flags);
+  const clientVisibleFlagKeys = allFlagKeys.filter((k) => flags[k]?.clientVisible !== false);
+  entry.parsed = {
+    version: typeof raw.version === 'number' ? raw.version : entry.version,
+    flags,
+    segments,
+    allFlagKeys,
+    clientVisibleFlagKeys,
+  };
+  return entry.parsed;
 }
 
 export const SNAPSHOT_API_CACHE_TTL_MS = 2000;

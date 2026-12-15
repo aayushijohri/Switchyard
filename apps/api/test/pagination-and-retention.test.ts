@@ -203,6 +203,7 @@ describe('Stage 5 Integration — 520-Record Cursor Pagination, Retention Cleanu
         {
           id: oldTokenId,
           userId: owner.user.id,
+          orgId: owner.organization.id,
           tokenHash: `old_${randomUUID()}`,
           familyId: randomUUID(),
           expiresAt: oldDate,
@@ -210,6 +211,7 @@ describe('Stage 5 Integration — 520-Record Cursor Pagination, Retention Cleanu
         {
           id: freshTokenId,
           userId: owner.user.id,
+          orgId: owner.organization.id,
           tokenHash: `fresh_${randomUUID()}`,
           familyId: randomUUID(),
           expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),

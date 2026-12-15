@@ -9,6 +9,7 @@ import { ForbiddenError, ValidationError } from '../../lib/errors.js';
 import {
   sdkEvaluateRateLimiter,
   sdkIngestionRateLimiter,
+  sdkPreAuthLimiter,
   sdkSnapshotRateLimiter,
 } from '../../lib/rateLimiter.js';
 
@@ -37,8 +38,9 @@ async function requireSdkKey(req: Request, _res: Response, next: NextFunction) {
  */
 sdkRouter.get(
   '/snapshot',
-  sdkSnapshotRateLimiter,
+  sdkPreAuthLimiter,
   requireSdkKey,
+  sdkSnapshotRateLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sdkKey = (req as any).sdkKey;
@@ -90,8 +92,9 @@ sdkRouter.options('/evaluate', sdkBrowserCors);
 sdkRouter.post(
   '/evaluate',
   sdkBrowserCors,
-  sdkEvaluateRateLimiter,
+  sdkPreAuthLimiter,
   requireSdkKey,
+  sdkEvaluateRateLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sdkKey = (req as any).sdkKey;
@@ -132,8 +135,9 @@ sdkRouter.post(
  */
 sdkRouter.post(
   '/events',
-  sdkIngestionRateLimiter,
+  sdkPreAuthLimiter,
   requireSdkKey,
+  sdkIngestionRateLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sdkKey = (req as any).sdkKey;
@@ -159,8 +163,9 @@ sdkRouter.post(
  */
 sdkRouter.post(
   '/telemetry',
-  sdkIngestionRateLimiter,
+  sdkPreAuthLimiter,
   requireSdkKey,
+  sdkIngestionRateLimiter,
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const sdkKey = (req as any).sdkKey;

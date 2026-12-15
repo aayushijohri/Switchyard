@@ -125,6 +125,8 @@ flagsRouter.put(
 const ToggleBodySchema = z.object({
   expectedVersion: z.number().int().min(1),
   enabled: z.boolean(),
+  emergencyDisable: z.boolean().optional(),
+  reason: z.string().trim().min(5).max(200).optional(),
   comment: z.string().max(200).optional(),
 });
 

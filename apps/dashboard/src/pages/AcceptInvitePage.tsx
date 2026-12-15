@@ -8,28 +8,46 @@ import { NoticeBanner } from '../components/ui/NoticeBanner.js';
 import { SwitchyardMark } from '../components/ui/SwitchyardMark.js';
 
 export const AcceptInvitePage: React.FC = () => {
-  const { isAuthenticated, isLoading, user } = useAuth();
+  const { isAuthenticated, isLoading, user, switchOrg } = useAuth();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
   const token = searchParams.get('token') || '';
   const [submitting, setSubmitting] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [error, setError] = useState('');
-  const [acceptedOrg, setAcceptedOrg] = useState<{ name: string; role: string } | null>(null);
+  const [acceptedOrg, setAcceptedOrg] = useState<{ id: string; name: string; role: string } | null>(null);
 
   const handleAccept = async () => {
     setSubmitting(true);
     setError('');
     try {
-      const res = await apiRequest<{ organization: { name: string }; role: string }>('/api/auth/accept-invite', {
-        method: 'POST',
-        body: JSON.stringify({ token }),
-      });
-      setAcceptedOrg({ name: res.organization.name, role: res.role });
+      const res = await apiRequest<{ organization: { id: string; name: string }; role: string }>(
+        '/api/auth/accept-invite',
+        {
+          method: 'POST',
+          body: JSON.stringify({ token }),
+        }
+      );
+      setAcceptedOrg({ id: res.organization.id, name: res.organization.name, role: res.role });
     } catch (err: any) {
       setError(err.message || 'Unable to accept invitation');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleEnterOrg = async () => {
+    if (!acceptedOrg) return;
+    setSwitching(true);
+    setError('');
+    try {
+      await switchOrg(acceptedOrg.id);
+      navigate('/app');
+    } catch (err: any) {
+      setError(err.message || 'Failed to switch into organization');
+    } finally {
+      setSwitching(false);
     }
   };
 
@@ -59,9 +77,15 @@ export const AcceptInvitePage: React.FC = () => {
                 <CheckCircle2 size={15} />
                 Joined <strong>{acceptedOrg.name}</strong> as <span className="font-mono">{acceptedOrg.role}</span>.
               </div>
-              <Button variant="primary" className="w-full" onClick={() => navigate('/team')}>
-                Open Team Settings
-              </Button>
+              {error && <NoticeBanner variant="danger">{error}</NoticeBanner>}
+              <div className="flex gap-2">
+                <Button variant="primary" className="flex-1" loading={switching} onClick={handleEnterOrg}>
+                  Switch to {acceptedOrg.name}
+                </Button>
+                <Button variant="secondary" onClick={() => navigate('/team')}>
+                  Team Settings
+                </Button>
+              </div>
             </div>
           ) : isLoading ? (
             <p className="text-xs font-mono text-text-3">Checking session...</p>

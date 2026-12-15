@@ -53,6 +53,7 @@ export class SwitchyardBrowserSession {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollingEnabled = false;
   private pendingFollowupPoll = false;
+  private consecutiveFailures = 0;
   private destroyed = false;
   private listeners = new Set<() => void>();
 
@@ -147,6 +148,7 @@ export class SwitchyardBrowserSession {
     }
 
     this.generation++;
+    this.consecutiveFailures = 0;
     this.clearTimer();
     this.abortCurrentRequest();
 
@@ -173,16 +175,25 @@ export class SwitchyardBrowserSession {
     return this.fetchCurrentContext(false);
   }
 
+  private computeNextPollDelayMs(): number {
+    if (this.consecutiveFailures <= 0) {
+      return this.pollIntervalMs;
+    }
+    const maxBackoff = Math.max(this.pollIntervalMs * 8, 60_000);
+    return Math.min(this.pollIntervalMs * Math.pow(2, this.consecutiveFailures - 1), maxBackoff);
+  }
+
   private scheduleNextPoll(expectedGeneration: number): void {
     this.clearTimer();
     if (this.destroyed || expectedGeneration !== this.generation || !this.clientKey) {
       return;
     }
+    const delayMs = this.computeNextPollDelayMs();
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
       if (this.destroyed || expectedGeneration !== this.generation) return;
       void this.fetchCurrentContext(true);
-    }, this.pollIntervalMs);
+    }, delayMs);
   }
 
   private fetchCurrentContext(scheduleFollowup: boolean): Promise<void> {
@@ -246,6 +257,7 @@ export class SwitchyardBrowserSession {
           throw new Error('Malformed evaluation response from Switchyard API');
         }
 
+        this.consecutiveFailures = 0;
         this.state = {
           isReady: true,
           isLoading: false,
@@ -260,6 +272,7 @@ export class SwitchyardBrowserSession {
         if (this.destroyed || requestGeneration !== this.generation || requestContextKey !== this.state.contextKey) {
           return;
         }
+        this.consecutiveFailures++;
         if (controller.signal.aborted && err instanceof Error && err.name === 'AbortError') {
           const timeoutErr = new Error('Switchyard evaluation request timed out or aborted');
           this.state = {
@@ -305,6 +318,7 @@ export class SwitchyardBrowserSession {
     this.pollingEnabled = false;
     this.pendingFollowupPoll = false;
     this.generation++;
+    this.consecutiveFailures = 0;
     this.clearTimer();
     this.abortCurrentRequest();
     this.listeners.clear();

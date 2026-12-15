@@ -1,13 +1,16 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/db.js';
-import { ConflictError, UnauthenticatedError, ValidationError } from '../../lib/errors.js';
+import { ConflictError, ForbiddenError, UnauthenticatedError, ValidationError } from '../../lib/errors.js';
 import {
   comparePassword,
-  DUMMY_BCRYPT_HASH,
   generateRefreshTokenString,
+  getDummyBcryptHash,
   hashPassword,
   hashRefreshToken,
   signAccessToken,
+  signOrgSelectionToken,
+  verifyOrgSelectionToken,
 } from './tokens.js';
 
 export interface SignupInput {
@@ -24,9 +27,50 @@ export interface LoginInput {
   orgId?: string;
 }
 
+export interface OrgSummary {
+  id: string;
+  name: string;
+  slug: string;
+  role: string;
+}
+
+export type LoginResult =
+  | {
+      requiresOrgSelection: true;
+      selectionToken: string;
+      user: { id: string; name: string; email: string };
+      organizations: OrgSummary[];
+    }
+  | {
+      requiresOrgSelection: false;
+      user: { id: string; name: string; email: string };
+      organization: { id: string; name: string; slug: string };
+      organizations: OrgSummary[];
+      role: string;
+      accessToken: string;
+      refreshToken: string;
+    };
+
 export const REFRESH_GRACE_WINDOW_SECONDS = 10;
 
 export class AuthService {
+  private async listUserOrgs(
+    db: Prisma.TransactionClient | typeof prisma,
+    userId: string
+  ): Promise<OrgSummary[]> {
+    const memberships = await db.membership.findMany({
+      where: { userId },
+      include: { organization: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return memberships.map((m) => ({
+      id: m.organization.id,
+      name: m.organization.name,
+      slug: m.organization.slug,
+      role: m.role,
+    }));
+  }
+
   public async signup(input: SignupInput) {
     const email = input.email.trim().toLowerCase();
     const existing = await prisma.user.findUnique({
@@ -70,7 +114,13 @@ export class AuthService {
           data: { acceptedAt: new Date() },
         });
         await tx.refreshToken.create({
-          data: { userId: user.id, tokenHash: refreshTokenHash, familyId, expiresAt: refreshExpiresAt },
+          data: {
+            userId: user.id,
+            orgId: invite.orgId,
+            tokenHash: refreshTokenHash,
+            familyId,
+            expiresAt: refreshExpiresAt,
+          },
         });
         return { user, organization: invite.organization, role: invite.role };
       });
@@ -87,6 +137,14 @@ export class AuthService {
           name: inviteOutcome.organization.name,
           slug: inviteOutcome.organization.slug,
         },
+        organizations: [
+          {
+            id: inviteOutcome.organization.id,
+            name: inviteOutcome.organization.name,
+            slug: inviteOutcome.organization.slug,
+            role: inviteOutcome.role,
+          },
+        ],
         role: inviteOutcome.role,
         accessToken,
         refreshToken: refreshTokenPlain,
@@ -149,6 +207,7 @@ export class AuthService {
       await tx.refreshToken.create({
         data: {
           userId: user.id,
+          orgId: organization.id,
           tokenHash: refreshTokenHash,
           familyId,
           expiresAt: refreshExpiresAt,
@@ -175,13 +234,21 @@ export class AuthService {
         name: result.organization.name,
         slug: result.organization.slug,
       },
+      organizations: [
+        {
+          id: result.organization.id,
+          name: result.organization.name,
+          slug: result.organization.slug,
+          role: 'owner',
+        },
+      ],
       role: 'owner',
       accessToken,
       refreshToken: refreshTokenPlain,
     };
   }
 
-  public async login(input: LoginInput) {
+  public async login(input: LoginInput): Promise<LoginResult> {
     const email = input.email.trim().toLowerCase();
     const user = await prisma.user.findUnique({
       where: { email },
@@ -194,8 +261,8 @@ export class AuthService {
     });
 
     if (!user) {
-      // Constant-time mitigation against user email timing enumeration
-      await comparePassword(input.password, DUMMY_BCRYPT_HASH);
+      // Constant-cost mitigation matching configured BCRYPT_COST to defeat user-enumeration timing
+      await comparePassword(input.password, getDummyBcryptHash());
       throw new UnauthenticatedError('Incorrect email or password');
     }
 
@@ -204,13 +271,156 @@ export class AuthService {
       throw new UnauthenticatedError('Incorrect email or password');
     }
 
+    if (user.memberships.length === 0) {
+      throw new UnauthenticatedError('User has no active organization memberships');
+    }
+
+    const organizations: OrgSummary[] = user.memberships.map((m) => ({
+      id: m.organization.id,
+      name: m.organization.name,
+      slug: m.organization.slug,
+      role: m.role,
+    }));
+
+    // Multi-org users without an explicit `orgId` must select an organization rather than silently
+    // binding to their oldest membership.
+    if (!input.orgId && user.memberships.length > 1) {
+      return {
+        requiresOrgSelection: true,
+        selectionToken: signOrgSelectionToken(user.id),
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+        },
+        organizations,
+      };
+    }
+
     const membership = input.orgId
       ? user.memberships.find((m) => m.orgId === input.orgId)
       : user.memberships[0];
+
     if (!membership) {
-      throw new UnauthenticatedError('Incorrect email or password');
+      throw new ForbiddenError('User does not belong to the requested organization');
     }
 
+    return await this.issueSessionForMembership(user, membership, organizations);
+  }
+
+  public async completeOrgLogin(selectionToken: string, orgId: string) {
+    let userId: string;
+    try {
+      userId = verifyOrgSelectionToken(selectionToken).userId;
+    } catch {
+      throw new UnauthenticatedError('Invalid or expired organization selection token');
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        memberships: {
+          include: { organization: true },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    if (!user) {
+      throw new UnauthenticatedError('User not found');
+    }
+
+    const membership = user.memberships.find((m) => m.orgId === orgId);
+    if (!membership) {
+      throw new ForbiddenError('User does not belong to the requested organization');
+    }
+
+    const organizations: OrgSummary[] = user.memberships.map((m) => ({
+      id: m.organization.id,
+      name: m.organization.name,
+      slug: m.organization.slug,
+      role: m.role,
+    }));
+
+    return await this.issueSessionForMembership(user, membership, organizations);
+  }
+
+  public async switchOrg(userId: string, targetOrgId: string, currentRefreshTokenPlain?: string) {
+    const refreshTokenPlain = generateRefreshTokenString();
+    const refreshTokenHash = hashRefreshToken(refreshTokenPlain);
+    const familyId = randomUUID();
+    const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+    const switched = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        select: { id: true, name: true, email: true },
+      });
+      if (!user) {
+        throw new UnauthenticatedError('User not found');
+      }
+
+      const membership = await tx.membership.findUnique({
+        where: { userId_orgId: { userId, orgId: targetOrgId } },
+        include: { organization: true },
+      });
+      if (!membership) {
+        throw new ForbiddenError('You are not a member of the selected organization');
+      }
+
+      if (currentRefreshTokenPlain) {
+        const currentHash = hashRefreshToken(currentRefreshTokenPlain);
+        const existing = await tx.refreshToken.findUnique({
+          where: { tokenHash: currentHash },
+          select: { familyId: true, userId: true },
+        });
+        if (existing && existing.userId === userId) {
+          await tx.refreshToken.updateMany({
+            where: { familyId: existing.familyId, revokedAt: null },
+            data: { revokedAt: new Date(), replacedByTokenHash: null },
+          });
+        }
+      }
+
+      await tx.refreshToken.create({
+        data: {
+          userId,
+          orgId: membership.orgId,
+          tokenHash: refreshTokenHash,
+          familyId,
+          expiresAt: refreshExpiresAt,
+        },
+      });
+
+      const organizations = await this.listUserOrgs(tx, userId);
+
+      return { user, membership, organizations };
+    });
+
+    const accessToken = signAccessToken({
+      sub: switched.user.id,
+      org: switched.membership.orgId,
+      role: switched.membership.role,
+    });
+
+    return {
+      user: switched.user,
+      organization: {
+        id: switched.membership.organization.id,
+        name: switched.membership.organization.name,
+        slug: switched.membership.organization.slug,
+      },
+      organizations: switched.organizations,
+      role: switched.membership.role,
+      accessToken,
+      refreshToken: refreshTokenPlain,
+    };
+  }
+
+  private async issueSessionForMembership(
+    user: { id: string; name: string; email: string },
+    membership: { orgId: string; role: string; organization: { id: string; name: string; slug: string } },
+    organizations: OrgSummary[]
+  ): Promise<Extract<LoginResult, { requiresOrgSelection: false }>> {
     const refreshTokenPlain = generateRefreshTokenString();
     const refreshTokenHash = hashRefreshToken(refreshTokenPlain);
     const familyId = randomUUID();
@@ -219,6 +429,7 @@ export class AuthService {
     await prisma.refreshToken.create({
       data: {
         userId: user.id,
+        orgId: membership.orgId,
         tokenHash: refreshTokenHash,
         familyId,
         expiresAt: refreshExpiresAt,
@@ -232,6 +443,7 @@ export class AuthService {
     });
 
     return {
+      requiresOrgSelection: false,
       user: {
         id: user.id,
         name: user.name,
@@ -242,6 +454,7 @@ export class AuthService {
         name: membership.organization.name,
         slug: membership.organization.slug,
       },
+      organizations,
       role: membership.role,
       accessToken,
       refreshToken: refreshTokenPlain,
@@ -249,10 +462,8 @@ export class AuthService {
   }
 
   /**
-   * Atomically rotates a refresh token using conditional UPDATE ... WHERE revoked_at IS NULL RETURNING *.
-   * Allows a single bounded concurrent-tab grace rotation within REFRESH_GRACE_WINDOW_SECONDS (10s)
-   * when `replaced_by_token_hash IS NOT NULL` and `grace_used = false`, preventing simultaneous browser
-   * tabs from revoking valid sessions while detecting and revoking genuine token replay attacks.
+   * Atomically rotates a refresh token using conditional `UPDATE ... WHERE revoked_at IS NULL RETURNING *`.
+   * Preserves and re-validates the refresh token's bound `orgId` on every rotation.
    */
   public async refresh(refreshTokenPlain: string) {
     if (!refreshTokenPlain) {
@@ -266,16 +477,16 @@ export class AuthService {
 
     const outcome = await prisma.$transaction(async (tx) => {
       const consumed = await tx.$queryRaw<
-        Array<{ id: string; user_id: string; family_id: string; expires_at: Date }>
+        Array<{ id: string; user_id: string; org_id: string; family_id: string; expires_at: Date }>
       >`
         UPDATE refresh_tokens
         SET revoked_at = NOW(),
             replaced_by_token_hash = ${nextTokenHash}
         WHERE token_hash = ${tokenHash} AND revoked_at IS NULL
-        RETURNING id, user_id, family_id, expires_at;
+        RETURNING id, user_id, org_id, family_id, expires_at;
       `;
 
-      let rotatedRow: { id: string; user_id: string; family_id: string; expires_at: Date } | null =
+      let rotatedRow: { id: string; user_id: string; org_id: string; family_id: string; expires_at: Date } | null =
         consumed[0] ?? null;
 
       if (!rotatedRow) {
@@ -288,7 +499,6 @@ export class AuthService {
           return { status: 'invalid' as const };
         }
 
-        // Check whether family already suffered a logout or replay revocation
         const familyCompromised = await tx.refreshToken.findFirst({
           where: {
             familyId: existing.familyId,
@@ -300,7 +510,7 @@ export class AuthService {
 
         if (!familyCompromised) {
           const graceClaimed = await tx.$queryRaw<
-            Array<{ id: string; user_id: string; family_id: string; expires_at: Date }>
+            Array<{ id: string; user_id: string; org_id: string; family_id: string; expires_at: Date }>
           >`
             UPDATE refresh_tokens
             SET grace_used = true
@@ -309,7 +519,7 @@ export class AuthService {
               AND replaced_by_token_hash IS NOT NULL
               AND revoked_at >= NOW() - (${REFRESH_GRACE_WINDOW_SECONDS} * INTERVAL '1 second')
               AND expires_at > NOW()
-            RETURNING id, user_id, family_id, expires_at;
+            RETURNING id, user_id, org_id, family_id, expires_at;
           `;
           if (graceClaimed.length > 0) {
             rotatedRow = graceClaimed[0]!;
@@ -317,7 +527,6 @@ export class AuthService {
         }
 
         if (!rotatedRow) {
-          // Genuine replay after grace / 3rd replay / logged-out family: revoke entire token family!
           await tx.refreshToken.updateMany({
             where: { familyId: existing.familyId },
             data: { revokedAt: new Date(), replacedByTokenHash: null },
@@ -330,28 +539,46 @@ export class AuthService {
         return { status: 'expired' as const };
       }
 
-      const membership = await tx.membership.findFirst({
-        where: { userId: rotatedRow.user_id },
-        orderBy: { createdAt: 'asc' },
+      const membership = await tx.membership.findUnique({
+        where: {
+          userId_orgId: {
+            userId: rotatedRow.user_id,
+            orgId: rotatedRow.org_id,
+          },
+        },
+        include: { organization: true },
       });
 
       if (!membership) {
+        await tx.refreshToken.updateMany({
+          where: { familyId: rotatedRow.family_id },
+          data: { revokedAt: new Date(), replacedByTokenHash: null },
+        });
         return { status: 'no_membership' as const };
       }
 
       await tx.refreshToken.create({
         data: {
           userId: rotatedRow.user_id,
+          orgId: rotatedRow.org_id,
           tokenHash: nextTokenHash,
           familyId: rotatedRow.family_id,
           expiresAt: nextExpiresAt,
         },
       });
 
+      const organizations = await this.listUserOrgs(tx, rotatedRow.user_id);
+
       return {
         status: 'rotated' as const,
         userId: rotatedRow.user_id,
         orgId: membership.orgId,
+        organization: {
+          id: membership.organization.id,
+          name: membership.organization.name,
+          slug: membership.organization.slug,
+        },
+        organizations,
         role: membership.role,
       };
     });
@@ -366,7 +593,7 @@ export class AuthService {
       throw new UnauthenticatedError('Refresh token expired');
     }
     if (outcome.status === 'no_membership') {
-      throw new UnauthenticatedError('User has no active organization membership');
+      throw new UnauthenticatedError('Organization membership has been revoked');
     }
 
     const accessToken = signAccessToken({
@@ -378,16 +605,25 @@ export class AuthService {
     return {
       accessToken,
       refreshToken: nextRefreshTokenPlain,
+      organization: outcome.organization,
+      organizations: outcome.organizations,
+      role: outcome.role,
     };
   }
 
   public async logout(refreshTokenPlain?: string) {
     if (refreshTokenPlain) {
       const tokenHash = hashRefreshToken(refreshTokenPlain);
-      await prisma.refreshToken.updateMany({
-        where: { tokenHash, revokedAt: null },
-        data: { revokedAt: new Date() },
+      const existing = await prisma.refreshToken.findUnique({
+        where: { tokenHash },
+        select: { familyId: true },
       });
+      if (existing) {
+        await prisma.refreshToken.updateMany({
+          where: { familyId: existing.familyId, revokedAt: null },
+          data: { revokedAt: new Date(), replacedByTokenHash: null },
+        });
+      }
     }
   }
 
@@ -410,6 +646,8 @@ export class AuthService {
       throw new UnauthenticatedError('Membership not found');
     }
 
+    const organizations = await this.listUserOrgs(prisma, userId);
+
     return {
       user,
       organization: {
@@ -417,6 +655,7 @@ export class AuthService {
         name: membership.organization.name,
         slug: membership.organization.slug,
       },
+      organizations,
       role: membership.role,
     };
   }

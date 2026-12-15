@@ -7,237 +7,40 @@ import { auditService } from '../audit/audit.service.js';
 import { flagsService } from '../flags/flags.service.js';
 import { invalidateSnapshotCache } from '../sdk/snapshotCache.js';
 import { FlagEnvironmentConfigSchema } from '@switchyard/eval-core';
+import {
+  buildLatencyHistogram,
+  computeQuantileFromSketches,
+  computeTelemetryMetricFromCandidates,
+  HistogramBucketsSchema,
+  LatencySketch,
+  MAX_FUTURE_CLOCK_SKEW_MS,
+  MAX_TELEMETRY_LATE_ARRIVAL_MS,
+  MAX_TELEMETRY_WINDOW_MS,
+  TelemetryCandidateSample,
+  TelemetryMetricSchema,
+  TelemetryWindowMetricResult,
+} from './ddsketch.js';
+import {
+  CreateGuardrailSchema,
+  evaluateRollbackSafety,
+  IngestTelemetrySchema,
+  RollbackTarget,
+  RollbackTargetSchema,
+  UpdateGuardrailSchema,
+} from './safety.js';
 
-const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
-const MAX_TELEMETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
-const MAX_TELEMETRY_LATE_ARRIVAL_MS = 6 * 60 * 60 * 1000; // 6-hour explicit late-arrival tolerance
-
-export const TelemetryMetricSchema = z.enum(['error_rate', 'latency_p95_ms', 'evaluation_error_rate']);
-
-export const HistogramBucketsSchema = z.object({
-  alpha: z.number().finite().min(0.005).max(0.1).default(0.02),
-  buckets: z
-    .record(z.string(), z.number().int().min(1).max(10_000_000))
-    .refine(
-      (buckets) =>
-        Object.keys(buckets).every((k) => {
-          if (k === 'zero') return true;
-          if (!/^-?\d+$/.test(k)) return false;
-          const idx = Number(k);
-          return Number.isSafeInteger(idx) && idx >= -10_000 && idx <= 10_000;
-        }),
-      'Histogram bucket keys must be "zero" or bounded integer bin indices [-10000, 10000]'
-    ),
-});
-
-export type LatencySketch = z.infer<typeof HistogramBucketsSchema>;
-
-/**
- * Encodes raw latency observations (in ms) into a mergeable logarithmic DDSketch.
- * Bin k represents [gamma^(k-1), gamma^k] where gamma = (1 + alpha) / (1 - alpha).
- */
-export function buildLatencyHistogram(latenciesMs: number[], alpha = 0.02): LatencySketch {
-  const gamma = (1 + alpha) / (1 - alpha);
-  const logGamma = Math.log(gamma);
-  const buckets: Record<string, number> = {};
-  for (const raw of latenciesMs) {
-    if (!Number.isFinite(raw) || raw < 0) continue;
-    const key = raw < 0.001 ? 'zero' : String(Math.ceil(Math.log(raw) / logGamma));
-    buckets[key] = (buckets[key] || 0) + 1;
-  }
-  return { alpha, buckets };
-}
-
-/**
- * Merges multiple non-overlapping DDSketch histograms and computes an exact quantile (e.g. p95)
- * across the combined distribution without ever averaging percentile values.
- */
-export function computeQuantileFromSketches(sketches: LatencySketch[], quantile = 0.95): {
-  value: number;
-  totalSamples: number;
-} {
-  if (sketches.length === 0) {
-    return { value: 0, totalSamples: 0 };
-  }
-  const alpha = sketches[0]!.alpha;
-  const gamma = (1 + alpha) / (1 - alpha);
-  const merged = new Map<string, number>();
-  let totalSamples = 0;
-
-  for (const sketch of sketches) {
-    if (Math.abs(sketch.alpha - alpha) > 1e-6) {
-      throw new ValidationError('Cannot merge DDSketch histograms with mismatched alpha parameters');
-    }
-    for (const [bin, count] of Object.entries(sketch.buckets)) {
-      merged.set(bin, (merged.get(bin) || 0) + count);
-      totalSamples += count;
-    }
-  }
-
-  if (totalSamples === 0) {
-    return { value: 0, totalSamples: 0 };
-  }
-
-  const targetRank = Math.ceil(quantile * totalSamples);
-  const zeroCount = merged.get('zero') || 0;
-  if (zeroCount >= targetRank) {
-    return { value: 0, totalSamples };
-  }
-
-  const numericBins = Array.from(merged.entries())
-    .filter(([k]) => k !== 'zero')
-    .map(([k, count]) => ({ index: Number(k), count }))
-    .filter((entry) => Number.isFinite(entry.index))
-    .sort((a, b) => a.index - b.index);
-
-  let running = zeroCount;
-  for (const bin of numericBins) {
-    running += bin.count;
-    if (running >= targetRank) {
-      const value = (2 * Math.pow(gamma, bin.index)) / (gamma + 1);
-      return { value: Number(value.toFixed(4)), totalSamples };
-    }
-  }
-
-  const last = numericBins[numericBins.length - 1];
-  const fallback = last ? (2 * Math.pow(gamma, last.index)) / (gamma + 1) : 0;
-  return { value: Number(fallback.toFixed(4)), totalSamples };
-}
-
-export const IngestTelemetrySchema = z.object({
-  flagKey: z.string().min(1).max(100),
-  metricName: TelemetryMetricSchema,
-  value: z.number().min(0).max(1_000_000),
-  sampleSize: z.number().int().min(1).max(10_000_000),
-  histogramBuckets: HistogramBucketsSchema.optional(),
-  idempotencyKey: z
-    .string()
-    .min(4)
-    .max(128)
-    .regex(/^[a-zA-Z0-9._:-]+$/, 'Invalid idempotencyKey format')
-    .optional(),
-  windowStart: z.string().datetime(),
-  windowEnd: z.string().datetime(),
-});
-
-export const RollbackTargetSchema = z.object({
-  enabled: z.boolean(),
-  config: FlagEnvironmentConfigSchema,
-});
-
-export type RollbackTarget = z.infer<typeof RollbackTargetSchema>;
-
-function isPlainJsonEqual(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-function getNonOffExposureWeight(config: z.infer<typeof FlagEnvironmentConfigSchema>): number | null {
-  if (config.fallthrough.type === 'variant') {
-    return config.fallthrough.variant === config.offVariant ? 0 : 10000;
-  }
-  if (config.fallthrough.type === 'rollout') {
-    let weight = 0;
-    for (const v of config.fallthrough.variations) {
-      if (v.variant !== config.offVariant) {
-        weight += v.weight;
-      }
-    }
-    return weight;
-  }
-  return null;
-}
-
-/**
- * Establishes mathematically whether applying `target` over `current` is guaranteed
- * not to increase exposure. If safety cannot be established strictly, refuses rollback.
- */
-export function evaluateRollbackSafety(
-  current: { enabled: boolean; config: z.infer<typeof FlagEnvironmentConfigSchema> },
-  target: { enabled: boolean; config: z.infer<typeof FlagEnvironmentConfigSchema> }
-): { safe: true } | { safe: false; reason: string } {
-  if (!current.enabled) {
-    return { safe: false, reason: 'Target flag is already disabled' };
-  }
-  if (!target.enabled) {
-    return { safe: true };
-  }
-  if (target.config.offVariant !== current.config.offVariant) {
-    return { safe: false, reason: 'Rollback changes offVariant while remaining enabled' };
-  }
-  if (target.config.rules.length > current.config.rules.length) {
-    return { safe: false, reason: 'Rollback introduces additional enabled targeting rules' };
-  }
-  for (const targetRule of target.config.rules) {
-    const matchingCurrent = current.config.rules.find((r) => r.id === targetRule.id);
-    if (!matchingCurrent) {
-      return { safe: false, reason: `Rollback rule '${targetRule.id}' was not present in active config` };
-    }
-    if (!targetRule.enabled) continue;
-    if (!matchingCurrent.enabled) {
-      return { safe: false, reason: `Rollback re-enables disabled rule '${targetRule.id}'` };
-    }
-    if (!isPlainJsonEqual(targetRule.clauses, matchingCurrent.clauses) || !isPlainJsonEqual(targetRule.serve, matchingCurrent.serve)) {
-      return { safe: false, reason: `Rollback alters active rule '${targetRule.id}' semantics` };
-    }
-  }
-
-  const currentExposure = getNonOffExposureWeight(current.config);
-  const targetExposure = getNonOffExposureWeight(target.config);
-  if (currentExposure === null || targetExposure === null) {
-    return { safe: false, reason: 'Unable to establish fallthrough exposure bounds' };
-  }
-  if (targetExposure > currentExposure) {
-    return {
-      safe: false,
-      reason: `Rollback would increase non-off exposure from ${currentExposure / 100}% to ${targetExposure / 100}%`,
-    };
-  }
-
-  if (
-    current.config.fallthrough.type === 'rollout' &&
-    target.config.fallthrough.type === 'rollout'
-  ) {
-    const currentByVariant = new Map(current.config.fallthrough.variations.map((v) => [v.variant, v.weight]));
-    for (const tv of target.config.fallthrough.variations) {
-      if (tv.variant === current.config.offVariant) continue;
-      const cw = currentByVariant.get(tv.variant) ?? 0;
-      if (tv.weight > cw) {
-        return {
-          safe: false,
-          reason: `Rollback would increase variant '${tv.variant}' allocation from ${cw / 100}% to ${tv.weight / 100}%`,
-        };
-      }
-    }
-  }
-
-  return { safe: true };
-}
-
-export const CreateGuardrailSchema = z.object({
-  flagKey: z.string().min(1),
-  envKey: z.string().min(1),
-  name: z.string().min(2).max(80),
-  metricName: TelemetryMetricSchema,
-  operator: z.enum(['gt', 'gte']).default('gt'),
-  threshold: z.number().min(0),
-  minSampleSize: z.number().int().min(5).max(1_000_000).default(50),
-  windowMinutes: z.number().int().min(1).max(1440).default(15),
-  action: z.enum(['pause', 'rollback']).default('pause'),
-  rollbackTarget: RollbackTargetSchema.optional(),
-  enabled: z.boolean().default(true),
-});
-
-export const UpdateGuardrailSchema = z.object({
-  name: z.string().min(2).max(80).optional(),
-  metricName: TelemetryMetricSchema.optional(),
-  operator: z.enum(['gt', 'gte']).optional(),
-  threshold: z.number().min(0).optional(),
-  minSampleSize: z.number().int().min(5).max(1_000_000).optional(),
-  windowMinutes: z.number().int().min(1).max(1440).optional(),
-  action: z.enum(['pause', 'rollback']).optional(),
-  rollbackTarget: RollbackTargetSchema.nullable().optional(),
-  enabled: z.boolean().optional(),
-});
+export {
+  buildLatencyHistogram,
+  computeQuantileFromSketches,
+  CreateGuardrailSchema,
+  evaluateRollbackSafety,
+  HistogramBucketsSchema,
+  IngestTelemetrySchema,
+  RollbackTargetSchema,
+  TelemetryMetricSchema,
+  UpdateGuardrailSchema,
+};
+export type { LatencySketch, RollbackTarget, TelemetryCandidateSample, TelemetryWindowMetricResult };
 
 export class GuardrailsService {
   public async listGuardrails(
@@ -283,6 +86,8 @@ export class GuardrailsService {
         flagId: string;
         environmentId: string;
         metricName: string;
+        reporterId: string;
+        variantKey: string | null;
         value: number;
         sampleSize: number;
         histogramBuckets: unknown;
@@ -340,6 +145,9 @@ export class GuardrailsService {
           g.action === 'rollback' && g.rollbackConfig
             ? { enabled: Boolean(g.rollbackEnabled), config: g.rollbackConfig }
             : null,
+        staleAction: g.staleAction,
+        staleTimeoutMinutes: g.staleTimeoutMinutes,
+        armedAt: g.armedAt.toISOString(),
         enabled: g.enabled,
         status: g.status, // lifecycle: armed | triggered | paused
         createdBy: g.creator,
@@ -375,12 +183,13 @@ export class GuardrailsService {
     }
 
     const initialStatus = input.enabled ? 'armed' : 'paused';
+    const now = new Date();
 
     return await prisma.$transaction(async (tx) => {
       let persistedRollbackEnabled: boolean | null = null;
       let persistedRollbackConfig: unknown = null;
 
-      if (input.action === 'rollback') {
+      if (input.action === 'rollback' || input.staleAction === 'rollback') {
         if (input.rollbackTarget) {
           const flagVariants = (configRow.flag.variants as any[]) || [];
           const validKeys = new Set(flagVariants.map((v) => v.key));
@@ -419,6 +228,9 @@ export class GuardrailsService {
           action: input.action,
           rollbackEnabled: persistedRollbackEnabled,
           rollbackConfig: persistedRollbackConfig === null ? Prisma.JsonNull : (persistedRollbackConfig as any),
+          staleAction: input.staleAction,
+          staleTimeoutMinutes: input.staleAction === 'none' ? null : (input.staleTimeoutMinutes ?? null),
+          armedAt: now,
           enabled: input.enabled,
           status: initialStatus,
           createdBy: actorId,
@@ -440,6 +252,8 @@ export class GuardrailsService {
           threshold: created.threshold,
           minSampleSize: created.minSampleSize,
           action: created.action,
+          staleAction: created.staleAction,
+          staleTimeoutMinutes: created.staleTimeoutMinutes,
           rollbackEnabled: created.rollbackEnabled,
           status: created.status,
         },
@@ -484,8 +298,15 @@ export class GuardrailsService {
       }
 
       const nextAction = input.action ?? fresh.action;
+      const nextStaleAction = input.staleAction ?? fresh.staleAction;
+      const nextStaleTimeout =
+        input.staleTimeoutMinutes !== undefined ? input.staleTimeoutMinutes : fresh.staleTimeoutMinutes;
+      if (nextStaleAction !== 'none' && (typeof nextStaleTimeout !== 'number' || nextStaleTimeout < 1)) {
+        throw new ValidationError('staleTimeoutMinutes (>= 1) is required when staleAction is pause or rollback');
+      }
+
       let rollbackUpdate: Record<string, unknown> = {};
-      if (nextAction === 'pause' && input.action === 'pause') {
+      if (nextAction === 'pause' && nextStaleAction !== 'rollback' && input.action === 'pause') {
         rollbackUpdate = { rollbackEnabled: null, rollbackConfig: Prisma.JsonNull };
       } else if (input.rollbackTarget !== undefined) {
         if (input.rollbackTarget === null) {
@@ -504,7 +325,7 @@ export class GuardrailsService {
             rollbackConfig: input.rollbackTarget.config,
           };
         }
-      } else if (input.action === 'rollback' && !fresh.rollbackConfig) {
+      } else if ((nextAction === 'rollback' || nextStaleAction === 'rollback') && !fresh.rollbackConfig) {
         const cfgRow = await tx.flagEnvironmentConfig.findUnique({
           where: { flagId_environmentId: { flagId: fresh.flagId, environmentId: fresh.environmentId } },
         });
@@ -523,11 +344,16 @@ export class GuardrailsService {
 
       // A triggered guardrail preserves status='triggered' & enabled=false on ordinary PATCH updates;
       // only explicit rearmGuardrail() may transition triggered -> armed.
+      const now = new Date();
       const nextStatusUpdate =
         fresh.status === 'triggered'
           ? { status: 'triggered', enabled: false }
           : input.enabled !== undefined
-          ? { enabled: input.enabled, status: input.enabled ? 'armed' : 'paused' }
+          ? {
+              enabled: input.enabled,
+              status: input.enabled ? 'armed' : 'paused',
+              ...(input.enabled ? { armedAt: now } : {}),
+            }
           : {};
 
       const updated = await tx.rolloutGuardrail.update({
@@ -540,6 +366,10 @@ export class GuardrailsService {
           ...(input.minSampleSize !== undefined && { minSampleSize: input.minSampleSize }),
           ...(input.windowMinutes !== undefined && { windowMinutes: input.windowMinutes }),
           ...(input.action !== undefined && { action: input.action }),
+          ...(input.staleAction !== undefined && { staleAction: input.staleAction }),
+          ...(input.staleTimeoutMinutes !== undefined && {
+            staleTimeoutMinutes: nextStaleAction === 'none' ? null : input.staleTimeoutMinutes,
+          }),
           ...rollbackUpdate,
           ...nextStatusUpdate,
         },
@@ -617,6 +447,7 @@ export class GuardrailsService {
         data: {
           status: 'armed',
           enabled: true,
+          armedAt: now,
           rearmedAt: now,
           rearmedBy: actorId,
         },
@@ -687,105 +518,11 @@ export class GuardrailsService {
   public computeMetricFromCandidates(
     metricName: string,
     windowMinutes: number,
-    candidateSamples: Array<{
-      value: number;
-      sampleSize: number;
-      histogramBuckets: unknown;
-      windowStart: Date;
-      windowEnd: Date;
-    }>,
+    candidateSamples: TelemetryCandidateSample[],
     nowMs = Date.now(),
     rearmedAt?: Date | null
-  ): {
-    source: 'sdk_telemetry' | 'none';
-    aggregationMethod:
-      | 'ddsketch_merged'
-      | 'single_window_authoritative'
-      | 'latest_non_overlapping_window'
-      | 'sample_weighted_rate'
-      | 'none';
-    observedValue: number | null;
-    sampleSize: number;
-    latestSampleAt: string | null;
-  } {
-    const windowDurationMs = windowMinutes * 60 * 1000;
-    const windowCutoff = new Date(nowMs - windowDurationMs);
-    const futureCutoff = new Date(nowMs + MAX_FUTURE_CLOCK_SKEW_MS);
-
-    const rearmBoundaryActive = Boolean(rearmedAt && rearmedAt > windowCutoff);
-    const effectiveCutoff = rearmBoundaryActive ? rearmedAt! : windowCutoff;
-    const startToleranceCutoff = rearmBoundaryActive ? effectiveCutoff : new Date(windowCutoff.getTime() - 2000);
-
-    const samples = candidateSamples.filter((s) => {
-      if (s.windowStart < startToleranceCutoff) return false;
-      if (s.windowEnd < effectiveCutoff || s.windowEnd > futureCutoff) return false;
-      const spanMs = s.windowEnd.getTime() - s.windowStart.getTime();
-      return spanMs > 0 && spanMs <= windowDurationMs + 1000;
-    });
-
-    if (samples.length > 0) {
-      if (metricName === 'latency_p95_ms') {
-        const parsedSketches: LatencySketch[] = [];
-        let allHaveSketches = true;
-
-        for (const s of samples) {
-          if (s.histogramBuckets && typeof s.histogramBuckets === 'object') {
-            const parsed = HistogramBucketsSchema.safeParse(s.histogramBuckets);
-            if (parsed.success) {
-              parsedSketches.push(parsed.data);
-              continue;
-            }
-          }
-          allHaveSketches = false;
-          break;
-        }
-
-        if (allHaveSketches && parsedSketches.length > 0) {
-          const { value, totalSamples } = computeQuantileFromSketches(parsedSketches, 0.95);
-          return {
-            source: 'sdk_telemetry',
-            aggregationMethod: 'ddsketch_merged',
-            observedValue: value,
-            sampleSize: totalSamples,
-            latestSampleAt: samples[0]!.windowEnd.toISOString(),
-          };
-        }
-
-        // Fallback without averaging percentiles: single authoritative latest window only
-        const latest = samples[0]!;
-        return {
-          source: 'sdk_telemetry',
-          aggregationMethod:
-            samples.length === 1 ? 'single_window_authoritative' : 'latest_non_overlapping_window',
-          observedValue: latest.value,
-          sampleSize: latest.sampleSize,
-          latestSampleAt: latest.windowEnd.toISOString(),
-        };
-      }
-
-      // Bernoulli rates (error_rate / evaluation_error_rate): weighted sum of rates is exact total errors / total samples
-      let totalSamples = 0;
-      let totalErrors = 0;
-      for (const s of samples) {
-        totalSamples += s.sampleSize;
-        totalErrors += s.value * s.sampleSize;
-      }
-      return {
-        source: 'sdk_telemetry',
-        aggregationMethod: 'sample_weighted_rate',
-        observedValue: totalSamples > 0 ? Number((totalErrors / totalSamples).toFixed(4)) : null,
-        sampleSize: totalSamples,
-        latestSampleAt: samples[0]!.windowEnd.toISOString(),
-      };
-    }
-
-    return {
-      source: 'none',
-      aggregationMethod: 'none',
-      observedValue: null,
-      sampleSize: 0,
-      latestSampleAt: null,
-    };
+  ): TelemetryWindowMetricResult {
+    return computeTelemetryMetricFromCandidates(metricName, windowMinutes, candidateSamples, nowMs, rearmedAt);
   }
 
   public async computeObservedWindowMetric(
@@ -795,18 +532,7 @@ export class GuardrailsService {
     windowMinutes: number,
     db: Prisma.TransactionClient | typeof prisma = prisma,
     rearmedAt?: Date | null
-  ): Promise<{
-    source: 'sdk_telemetry' | 'none';
-    aggregationMethod:
-      | 'ddsketch_merged'
-      | 'single_window_authoritative'
-      | 'latest_non_overlapping_window'
-      | 'sample_weighted_rate'
-      | 'none';
-    observedValue: number | null;
-    sampleSize: number;
-    latestSampleAt: string | null;
-  }> {
+  ): Promise<TelemetryWindowMetricResult> {
     const nowMs = Date.now();
     const windowDurationMs = windowMinutes * 60 * 1000;
     const windowCutoff = new Date(nowMs - windowDurationMs);
@@ -921,7 +647,232 @@ export class GuardrailsService {
         freshGuardrail.rearmedAt
       );
 
+      const executeFailSafeAction = async (
+        actionToRun: 'pause' | 'rollback',
+        triggerReason: 'METRIC_THRESHOLD_BREACHED' | 'TELEMETRY_STALE_TIMEOUT',
+        comment: string,
+        extraDetails: Record<string, unknown>
+      ): Promise<typeof resultPayload> => {
+        const configRow = await tx.flagEnvironmentConfig.findUnique({
+          where: {
+            flagId_environmentId: {
+              flagId: freshGuardrail.flagId,
+              environmentId: freshGuardrail.environmentId,
+            },
+          },
+        });
+
+        if (!configRow || !configRow.enabled) {
+          await tx.rolloutGuardrail.update({
+            where: { id: freshGuardrail.id },
+            data: { lastCheckedAt: now },
+          });
+          return {
+            guardrailId: freshGuardrail.id,
+            outcome: 'FLAG_ALREADY_OFF',
+            triggered: false,
+            appliedVersion: null,
+            sampleSize: telemetry.sampleSize,
+            observedValue: telemetry.observedValue,
+          };
+        }
+
+        let nextEnabled = false;
+        let nextConfig = configRow.config as any;
+
+        if (actionToRun === 'rollback') {
+          if (freshGuardrail.rollbackEnabled === null || !freshGuardrail.rollbackConfig) {
+            await tx.rolloutGuardrail.update({
+              where: { id: freshGuardrail.id },
+              data: { lastCheckedAt: now },
+            });
+            await auditService.record(tx, {
+              orgId: freshGuardrail.project.orgId,
+              projectId: freshGuardrail.projectId,
+              environmentId: freshGuardrail.environmentId,
+              actorUserId: undefined,
+              action: 'guardrail.rollback_refused',
+              entityType: 'rollout_guardrail',
+              entityId: freshGuardrail.id,
+              after: {
+                reason: 'No explicit persisted rollback target configured',
+                triggerReason,
+                observedValue: telemetry.observedValue,
+                threshold: freshGuardrail.threshold,
+                sampleSize: telemetry.sampleSize,
+              },
+            });
+            return {
+              guardrailId: freshGuardrail.id,
+              outcome: 'ROLLBACK_REFUSED',
+              triggered: false,
+              appliedVersion: null,
+              sampleSize: telemetry.sampleSize,
+              observedValue: telemetry.observedValue,
+              reason: 'No explicit persisted rollback target configured',
+            };
+          }
+
+          const currentCfg = FlagEnvironmentConfigSchema.parse(configRow.config);
+          const targetCfg = FlagEnvironmentConfigSchema.parse(freshGuardrail.rollbackConfig);
+          const safety = evaluateRollbackSafety(
+            { enabled: configRow.enabled, config: currentCfg },
+            { enabled: freshGuardrail.rollbackEnabled, config: targetCfg }
+          );
+
+          if (!safety.safe) {
+            await tx.rolloutGuardrail.update({
+              where: { id: freshGuardrail.id },
+              data: { lastCheckedAt: now },
+            });
+            await auditService.record(tx, {
+              orgId: freshGuardrail.project.orgId,
+              projectId: freshGuardrail.projectId,
+              environmentId: freshGuardrail.environmentId,
+              actorUserId: undefined,
+              action: 'guardrail.rollback_refused',
+              entityType: 'rollout_guardrail',
+              entityId: freshGuardrail.id,
+              after: {
+                reason: safety.reason,
+                triggerReason,
+                observedValue: telemetry.observedValue,
+                threshold: freshGuardrail.threshold,
+                sampleSize: telemetry.sampleSize,
+              },
+            });
+            return {
+              guardrailId: freshGuardrail.id,
+              outcome: 'ROLLBACK_REFUSED',
+              triggered: false,
+              appliedVersion: null,
+              sampleSize: telemetry.sampleSize,
+              observedValue: telemetry.observedValue,
+              reason: safety.reason,
+            };
+          }
+
+          nextEnabled = freshGuardrail.rollbackEnabled;
+          nextConfig = targetCfg;
+        }
+
+        const systemMetadata = {
+          systemActor: 'rollout_guardrail',
+          guardrailId: freshGuardrail.id,
+          guardrailName: freshGuardrail.name,
+          configuredBy: freshGuardrail.createdBy,
+          triggerReason,
+        };
+
+        const updatedConfig = await flagsService.commitConfigInTx({
+          tx,
+          orgId: freshGuardrail.project.orgId,
+          projectId: freshGuardrail.projectId,
+          flagId: freshGuardrail.flagId,
+          environmentId: freshGuardrail.environmentId,
+          configId: configRow.id,
+          expectedVersion: configRow.version,
+          enabled: nextEnabled,
+          config: nextConfig,
+          actorId: null,
+          comment,
+          auditAction: actionToRun === 'rollback' ? 'flag.guardrail.rolled_back' : 'flag.guardrail.paused',
+          auditMetadata: systemMetadata,
+          systemActor: 'rollout_guardrail',
+        });
+
+        invalidatedEnv = freshGuardrail.environmentId;
+
+        const triggerDetails = {
+          executedAction: actionToRun,
+          triggerReason,
+          metricName: freshGuardrail.metricName,
+          operator: freshGuardrail.operator,
+          windowMinutes: freshGuardrail.windowMinutes,
+          minSampleSize: freshGuardrail.minSampleSize,
+          observedValue: telemetry.observedValue,
+          aggregationMethod: telemetry.aggregationMethod,
+          ...(telemetry.variantBreakdown ? { variantBreakdown: telemetry.variantBreakdown } : {}),
+          threshold: freshGuardrail.threshold,
+          sampleSize: telemetry.sampleSize,
+          source: telemetry.source,
+          appliedVersion: updatedConfig.version,
+          systemActor: 'rollout_guardrail',
+          configuredBy: freshGuardrail.createdBy,
+          ...extraDetails,
+        };
+
+        const claimed = await tx.rolloutGuardrail.updateMany({
+          where: { id: freshGuardrail.id, status: 'armed', enabled: true },
+          data: {
+            status: 'triggered',
+            enabled: false,
+            lastCheckedAt: now,
+            lastTriggeredAt: now,
+            lastTriggerDetails: triggerDetails as any,
+          },
+        });
+        if (claimed.count === 0) {
+          throw new ConflictError('Guardrail state changed concurrently');
+        }
+
+        await auditService.record(tx, {
+          orgId: freshGuardrail.project.orgId,
+          projectId: freshGuardrail.projectId,
+          environmentId: freshGuardrail.environmentId,
+          actorUserId: undefined,
+          action:
+            triggerReason === 'TELEMETRY_STALE_TIMEOUT' ? 'guardrail.stale_triggered' : 'guardrail.triggered',
+          entityType: 'rollout_guardrail',
+          entityId: freshGuardrail.id,
+          before: { status: 'armed', enabled: true },
+          after: { status: 'triggered', enabled: false, ...triggerDetails },
+          comment: `${comment} (configured by user ${freshGuardrail.createdBy})`,
+        });
+
+        return {
+          guardrailId: freshGuardrail.id,
+          outcome: 'TRIGGERED',
+          triggered: true,
+          appliedVersion: updatedConfig.version,
+          sampleSize: telemetry.sampleSize,
+          observedValue: telemetry.observedValue,
+          ...(triggerReason === 'TELEMETRY_STALE_TIMEOUT' ? { reason: 'TELEMETRY_STALE_TIMEOUT' } : {}),
+        };
+      };
+
       if (telemetry.sampleSize === 0 || telemetry.observedValue === null) {
+        if (freshGuardrail.staleAction !== 'none' && freshGuardrail.staleTimeoutMinutes) {
+          const latestAccepted = await tx.telemetrySample.findFirst({
+            where: {
+              flagId: freshGuardrail.flagId,
+              environmentId: freshGuardrail.environmentId,
+              metricName: freshGuardrail.metricName,
+              windowStart: { gte: freshGuardrail.armedAt },
+            },
+            orderBy: { windowEnd: 'desc' },
+            select: { windowEnd: true },
+          });
+
+          const baseline = latestAccepted ? latestAccepted.windowEnd : freshGuardrail.armedAt;
+          const silenceMs = now.getTime() - baseline.getTime();
+          if (silenceMs >= freshGuardrail.staleTimeoutMinutes * 60 * 1000) {
+            const actionToRun = freshGuardrail.staleAction === 'rollback' ? 'rollback' : 'pause';
+            resultPayload = await executeFailSafeAction(
+              actionToRun,
+              'TELEMETRY_STALE_TIMEOUT',
+              `[System Guardrail] '${freshGuardrail.name}' stale-telemetry failsafe (${actionToRun}): no valid ${freshGuardrail.metricName} telemetry received within ${freshGuardrail.staleTimeoutMinutes}m`,
+              {
+                staleAction: freshGuardrail.staleAction,
+                staleTimeoutMinutes: freshGuardrail.staleTimeoutMinutes,
+                lastTelemetryAt: latestAccepted ? latestAccepted.windowEnd.toISOString() : null,
+                baselineAt: baseline.toISOString(),
+              }
+            );
+            return;
+          }
+        }
+
         await tx.rolloutGuardrail.update({
           where: { id: freshGuardrail.id },
           data: { lastCheckedAt: now },
@@ -971,190 +922,13 @@ export class GuardrailsService {
         return;
       }
 
-      const configRow = await tx.flagEnvironmentConfig.findUnique({
-        where: {
-          flagId_environmentId: {
-            flagId: freshGuardrail.flagId,
-            environmentId: freshGuardrail.environmentId,
-          },
-        },
-      });
-
-      if (!configRow || !configRow.enabled) {
-        await tx.rolloutGuardrail.update({
-          where: { id: freshGuardrail.id },
-          data: { lastCheckedAt: now },
-        });
-        resultPayload = {
-          guardrailId: freshGuardrail.id,
-          outcome: 'FLAG_ALREADY_OFF',
-          triggered: false,
-          appliedVersion: null,
-          sampleSize: telemetry.sampleSize,
-          observedValue: telemetry.observedValue,
-        };
-        return;
-      }
-
-      let nextEnabled = false;
-      let nextConfig = configRow.config as any;
-      let executedAction: 'pause' | 'rollback' = 'pause';
-
-      if (freshGuardrail.action === 'rollback') {
-        if (freshGuardrail.rollbackEnabled === null || !freshGuardrail.rollbackConfig) {
-          await tx.rolloutGuardrail.update({
-            where: { id: freshGuardrail.id },
-            data: { lastCheckedAt: now },
-          });
-          await auditService.record(tx, {
-            orgId: freshGuardrail.project.orgId,
-            projectId: freshGuardrail.projectId,
-            environmentId: freshGuardrail.environmentId,
-            actorUserId: undefined,
-            action: 'guardrail.rollback_refused',
-            entityType: 'rollout_guardrail',
-            entityId: freshGuardrail.id,
-            after: {
-              reason: 'No explicit persisted rollback target configured',
-              observedValue: telemetry.observedValue,
-              threshold: freshGuardrail.threshold,
-              sampleSize: telemetry.sampleSize,
-            },
-          });
-          resultPayload = {
-            guardrailId: freshGuardrail.id,
-            outcome: 'ROLLBACK_REFUSED',
-            triggered: false,
-            appliedVersion: null,
-            sampleSize: telemetry.sampleSize,
-            observedValue: telemetry.observedValue,
-            reason: 'No explicit persisted rollback target configured',
-          };
-          return;
-        }
-
-        const currentCfg = FlagEnvironmentConfigSchema.parse(configRow.config);
-        const targetCfg = FlagEnvironmentConfigSchema.parse(freshGuardrail.rollbackConfig);
-        const safety = evaluateRollbackSafety(
-          { enabled: configRow.enabled, config: currentCfg },
-          { enabled: freshGuardrail.rollbackEnabled, config: targetCfg }
-        );
-
-        if (!safety.safe) {
-          await tx.rolloutGuardrail.update({
-            where: { id: freshGuardrail.id },
-            data: { lastCheckedAt: now },
-          });
-          await auditService.record(tx, {
-            orgId: freshGuardrail.project.orgId,
-            projectId: freshGuardrail.projectId,
-            environmentId: freshGuardrail.environmentId,
-            actorUserId: undefined,
-            action: 'guardrail.rollback_refused',
-            entityType: 'rollout_guardrail',
-            entityId: freshGuardrail.id,
-            after: {
-              reason: safety.reason,
-              observedValue: telemetry.observedValue,
-              threshold: freshGuardrail.threshold,
-              sampleSize: telemetry.sampleSize,
-            },
-          });
-          resultPayload = {
-            guardrailId: freshGuardrail.id,
-            outcome: 'ROLLBACK_REFUSED',
-            triggered: false,
-            appliedVersion: null,
-            sampleSize: telemetry.sampleSize,
-            observedValue: telemetry.observedValue,
-            reason: safety.reason,
-          };
-          return;
-        }
-
-        nextEnabled = freshGuardrail.rollbackEnabled;
-        nextConfig = targetCfg;
-        executedAction = 'rollback';
-      }
-
-      const systemMetadata = {
-        systemActor: 'rollout_guardrail',
-        guardrailId: freshGuardrail.id,
-        guardrailName: freshGuardrail.name,
-        configuredBy: freshGuardrail.createdBy,
-      };
-
-      const updatedConfig = await flagsService.commitConfigInTx({
-        tx,
-        orgId: freshGuardrail.project.orgId,
-        projectId: freshGuardrail.projectId,
-        flagId: freshGuardrail.flagId,
-        environmentId: freshGuardrail.environmentId,
-        configId: configRow.id,
-        expectedVersion: configRow.version,
-        enabled: nextEnabled,
-        config: nextConfig,
-        actorId: null,
-        comment: `[System Guardrail] '${freshGuardrail.name}' triggered (${executedAction}): ${freshGuardrail.metricName}=${telemetry.observedValue} ${freshGuardrail.operator} ${freshGuardrail.threshold} across ${telemetry.sampleSize} samples`,
-        auditAction: executedAction === 'rollback' ? 'flag.guardrail.rolled_back' : 'flag.guardrail.paused',
-        auditMetadata: systemMetadata,
-        systemActor: 'rollout_guardrail',
-      });
-
-      invalidatedEnv = freshGuardrail.environmentId;
-
-      const triggerDetails = {
-        executedAction,
-        metricName: freshGuardrail.metricName,
-        operator: freshGuardrail.operator,
-        windowMinutes: freshGuardrail.windowMinutes,
-        minSampleSize: freshGuardrail.minSampleSize,
-        observedValue: telemetry.observedValue,
-        aggregationMethod: telemetry.aggregationMethod,
-        threshold: freshGuardrail.threshold,
-        sampleSize: telemetry.sampleSize,
-        source: telemetry.source,
-        appliedVersion: updatedConfig.version,
-        systemActor: 'rollout_guardrail',
-        configuredBy: freshGuardrail.createdBy,
-      };
-
-      // Atomic transition armed -> triggered & disable until explicit re-arm
-      const claimed = await tx.rolloutGuardrail.updateMany({
-        where: { id: freshGuardrail.id, status: 'armed', enabled: true },
-        data: {
-          status: 'triggered',
-          enabled: false,
-          lastCheckedAt: now,
-          lastTriggeredAt: now,
-          lastTriggerDetails: triggerDetails as any,
-        },
-      });
-      if (claimed.count === 0) {
-        throw new ConflictError('Guardrail state changed concurrently');
-      }
-
-      await auditService.record(tx, {
-        orgId: freshGuardrail.project.orgId,
-        projectId: freshGuardrail.projectId,
-        environmentId: freshGuardrail.environmentId,
-        actorUserId: undefined,
-        action: 'guardrail.triggered',
-        entityType: 'rollout_guardrail',
-        entityId: freshGuardrail.id,
-        before: { status: 'armed', enabled: true },
-        after: { status: 'triggered', enabled: false, ...triggerDetails },
-        comment: `Triggered by system guardrail '${freshGuardrail.name}' (configured by user ${freshGuardrail.createdBy})`,
-      });
-
-      resultPayload = {
-        guardrailId: freshGuardrail.id,
-        outcome: 'TRIGGERED',
-        triggered: true,
-        appliedVersion: updatedConfig.version,
-        sampleSize: telemetry.sampleSize,
-        observedValue: telemetry.observedValue,
-      };
+      const actionToRun = freshGuardrail.action === 'rollback' ? 'rollback' : 'pause';
+      resultPayload = await executeFailSafeAction(
+        actionToRun,
+        'METRIC_THRESHOLD_BREACHED',
+        `[System Guardrail] '${freshGuardrail.name}' triggered (${actionToRun}): ${freshGuardrail.metricName}=${telemetry.observedValue} ${freshGuardrail.operator} ${freshGuardrail.threshold} across ${telemetry.sampleSize} samples`,
+        {}
+      );
     });
 
     if (invalidatedEnv) {
@@ -1162,6 +936,31 @@ export class GuardrailsService {
     }
 
     return resultPayload!;
+  }
+
+  /**
+   * Periodic bounded sweep for armed guardrails with explicit `staleAction !== 'none'`.
+   * Ensures fail-safe pause/rollback still executes when application telemetry stops arriving.
+   */
+  public async evaluateDueStaleGuardrails(maxBatch = 25): Promise<number> {
+    const candidates = await prisma.rolloutGuardrail.findMany({
+      where: {
+        status: 'armed',
+        enabled: true,
+        staleAction: { in: ['pause', 'rollback'] },
+        staleTimeoutMinutes: { not: null },
+      },
+      orderBy: [{ lastCheckedAt: 'asc' }, { id: 'asc' }],
+      take: maxBatch,
+      select: { id: true },
+    });
+
+    let evaluated = 0;
+    for (const c of candidates) {
+      await this.evaluateGuardrail(c.id);
+      evaluated++;
+    }
+    return evaluated;
   }
 
   public async ingestTelemetry(environmentId: string, input: z.infer<typeof IngestTelemetrySchema>) {
@@ -1212,6 +1011,17 @@ export class GuardrailsService {
       throw new NotFoundError(`Flag '${input.flagKey}' not found in this environment`);
     }
 
+    if (input.variantKey !== undefined) {
+      const flagVariants = Array.isArray(configRow.flag.variants) ? (configRow.flag.variants as Array<{ key?: unknown }>) : [];
+      const validKeys = new Set(flagVariants.map((v) => (typeof v?.key === 'string' ? v.key : '')));
+      if (!validKeys.has(input.variantKey)) {
+        throw new ValidationError(`Unknown variantKey '${input.variantKey}' for flag '${input.flagKey}'`);
+      }
+    }
+
+    const reporterId = input.reporterId || 'default';
+    const variantKey = input.variantKey ?? null;
+
     const txResult = await prisma.$transaction(async (tx) => {
       // Serialize concurrent telemetry ingestions for the same flag+env to prevent overlapping races
       await tx.$executeRaw`SELECT id FROM flag_environment_configs WHERE id = ${configRow.id}::uuid FOR UPDATE;`;
@@ -1247,6 +1057,7 @@ export class GuardrailsService {
             environmentId,
             flagId: configRow.flagId,
             metricName: input.metricName,
+            reporterId,
             idempotencyKey: input.idempotencyKey,
           },
         });
@@ -1260,6 +1071,8 @@ export class GuardrailsService {
           environmentId,
           flagId: configRow.flagId,
           metricName: input.metricName,
+          reporterId,
+          variantKey,
           windowStart: { lt: end },
           windowEnd: { gt: start },
         },
@@ -1268,7 +1081,7 @@ export class GuardrailsService {
 
       if (overlapping) {
         throw new ConflictError(
-          `Telemetry window [${start.toISOString()}, ${end.toISOString()}] overlaps existing window [${overlapping.windowStart.toISOString()}, ${overlapping.windowEnd.toISOString()}]`,
+          `Telemetry window [${start.toISOString()}, ${end.toISOString()}] for reporter '${reporterId}' overlaps existing window [${overlapping.windowStart.toISOString()}, ${overlapping.windowEnd.toISOString()}]`,
           'OVERLAPPING_TELEMETRY_WINDOW'
         );
       }
@@ -1278,6 +1091,8 @@ export class GuardrailsService {
           environmentId,
           flagId: configRow.flagId,
           metricName: input.metricName,
+          reporterId,
+          variantKey,
           value: input.value,
           sampleSize: input.sampleSize,
           histogramBuckets: input.histogramBuckets ? (input.histogramBuckets as any) : undefined,

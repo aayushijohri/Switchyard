@@ -111,6 +111,9 @@ describe('Phase 2 — Security & Concurrency Tests', () => {
       email: editorUser.email,
       password: 'StrongPassword123!',
     });
+    if (editorLogin.requiresOrgSelection) {
+      throw new Error('Unexpected multi-org selection');
+    }
     const editorHeaders = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${editorLogin.accessToken}`,

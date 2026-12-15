@@ -6,8 +6,21 @@ import { ValidationError } from '../../lib/errors.js';
 
 export const BCRYPT_MAX_PASSWORD_BYTES = 72;
 
-// Valid precomputed bcrypt hash used when login email does not exist so timing matches real hash checks
-export const DUMMY_BCRYPT_HASH = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+const dummyHashCache = new Map<number, string>();
+
+/**
+ * Computes and caches a dummy bcrypt hash matching the exact configured `BCRYPT_COST`
+ * so failed-email login lookups take the same cryptographic work factor as real password checks.
+ */
+export function getDummyBcryptHash(): string {
+  const cost = getConfig().BCRYPT_COST;
+  let cached = dummyHashCache.get(cost);
+  if (!cached) {
+    cached = bcrypt.hashSync('switchyard_dummy_timing_parity_secret', cost);
+    dummyHashCache.set(cost, cached);
+  }
+  return cached;
+}
 
 export function assertPasswordByteLength(password: string): void {
   const byteLen = Buffer.byteLength(password, 'utf8');
@@ -34,7 +47,27 @@ export function signAccessToken(payload: AccessTokenPayload): string {
 
 export function verifyAccessToken(token: string): AccessTokenPayload {
   const config = getConfig();
-  return jwt.verify(token, config.JWT_ACCESS_SECRET) as AccessTokenPayload;
+  const verified = jwt.verify(token, config.JWT_ACCESS_SECRET) as AccessTokenPayload & { scope?: string };
+  if (verified.scope === 'org_select' || !verified.org || !verified.sub) {
+    throw new Error('Invalid access token payload');
+  }
+  return verified;
+}
+
+export function signOrgSelectionToken(userId: string): string {
+  const config = getConfig();
+  return jwt.sign({ sub: userId, scope: 'org_select' }, config.JWT_ACCESS_SECRET, {
+    expiresIn: '5m',
+  });
+}
+
+export function verifyOrgSelectionToken(token: string): { userId: string } {
+  const config = getConfig();
+  const payload = jwt.verify(token, config.JWT_ACCESS_SECRET) as { sub?: string; scope?: string };
+  if (payload.scope !== 'org_select' || !payload.sub) {
+    throw new Error('Invalid organization selection token');
+  }
+  return { userId: payload.sub };
 }
 
 export function generateRefreshTokenString(): string {

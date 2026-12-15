@@ -3,6 +3,7 @@ import { getConfig } from './lib/config.js';
 import { logger } from './lib/logger.js';
 import { prisma } from './lib/db.js';
 import { runRetentionCleanup } from './lib/retention.js';
+import { guardrailsService } from './modules/guardrails/guardrails.service.js';
 import { schedulesService } from './modules/schedules/schedules.service.js';
 
 const config = getConfig();
@@ -12,10 +13,13 @@ const server = app.listen(config.PORT, () => {
   logger.info(`Switchyard API control plane running on port ${config.PORT} [${config.NODE_ENV}]`);
 });
 
-// Background worker for scheduled flag changes (claims rows safely with FOR UPDATE SKIP LOCKED)
+// Background worker for scheduled flag changes & stale-telemetry guardrails
 const schedulePollTimer = setInterval(() => {
   schedulesService.runDueSchedules().catch((err) => {
     logger.error({ err }, 'Scheduled flag execution worker failed');
+  });
+  guardrailsService.evaluateDueStaleGuardrails().catch((err) => {
+    logger.error({ err }, 'Stale guardrail evaluation sweep failed');
   });
 }, 15000);
 schedulePollTimer.unref();
