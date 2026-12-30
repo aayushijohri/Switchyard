@@ -1,0 +1,61 @@
+# Single-origin production image for Railway (API + Dashboard SPA)
+# Keeps apps/api/Dockerfile and apps/dashboard/Dockerfile untouched for Docker Compose.
+
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+RUN apk add --no-cache openssl
+
+# Optional public build-time URLs (VITE_API_URL stays empty for same-origin API calls)
+ARG VITE_API_URL=""
+ARG VITE_DEMO_URL=""
+ENV VITE_API_URL=${VITE_API_URL}
+ENV VITE_DEMO_URL=${VITE_DEMO_URL}
+
+COPY package.json package-lock.json ./
+COPY packages/eval-core/package.json ./packages/eval-core/package.json
+COPY packages/sdk-node/package.json ./packages/sdk-node/package.json
+COPY packages/sdk-react/package.json ./packages/sdk-react/package.json
+COPY apps/api/package.json ./apps/api/package.json
+COPY apps/dashboard/package.json ./apps/dashboard/package.json
+COPY apps/demo-store/package.json ./apps/demo-store/package.json
+
+RUN npm ci --ignore-scripts
+
+COPY tsconfig.base.json ./
+COPY packages/eval-core ./packages/eval-core
+COPY packages/sdk-react ./packages/sdk-react
+COPY apps/api ./apps/api
+COPY apps/dashboard ./apps/dashboard
+
+RUN npm run --workspace=@switchyard/eval-core build \
+  && npm run --workspace=@switchyard/sdk-react build \
+  && npm run --workspace=@switchyard/api prisma:generate \
+  && npm run --workspace=@switchyard/api build \
+  && npm run --workspace=@switchyard/dashboard build
+
+FROM node:20-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+
+RUN apk add --no-cache openssl \
+  && addgroup -S switchyard \
+  && adduser -S switchyard -G switchyard
+
+COPY --from=builder /app/package.json /app/package-lock.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/eval-core/package.json ./packages/eval-core/package.json
+COPY --from=builder /app/packages/eval-core/dist ./packages/eval-core/dist
+COPY --from=builder /app/apps/api/package.json ./apps/api/package.json
+COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/prisma ./apps/api/prisma
+COPY --from=builder /app/apps/dashboard/dist ./apps/dashboard/dist
+COPY scripts/docker-migrate.mjs ./scripts/docker-migrate.mjs
+
+USER switchyard
+EXPOSE 4000
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+  CMD node -e "const port = process.env.PORT || 4000; fetch('http://127.0.0.1:' + port + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+CMD ["node", "apps/api/dist/index.js"]

@@ -1,0 +1,53 @@
+services:
+  # Single-origin Switchyard API + React Dashboard (Free tier)
+  - type: web
+    name: switchyard-app
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile.railway
+    dockerContext: .
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "10000"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: LOG_LEVEL
+        value: info
+      - key: BCRYPT_COST
+        value: "12"
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      # Set to your Supabase Session Pooler URI (port 5432, ?sslmode=require)
+      # Example: postgresql://postgres.<project-ref>:<db-password>@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require&schema=public
+      - key: DATABASE_URL
+        sync: false
+      # Set to the deployed Render HTTPS URL (e.g. https://switchyard-app.onrender.com)
+      - key: APP_ORIGIN
+        sync: false
+
+  # Parcel & Co. Demo Storefront using @switchyard/sdk-node (Free tier)
+  - type: web
+    name: switchyard-demo-store
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./apps/demo-store/Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEMO_PORT
+        value: "3001"
+      # Set to your deployed switchyard-app HTTPS URL (e.g. https://switchyard-app.onrender.com)
+      - key: SWITCHYARD_BASE_URL
+        sync: false
+      # Generate sy_srv_... in the deployed Switchyard Dashboard -> API Keys & SDK -> Production
+      - key: SWITCHYARD_SERVER_KEY
+        sync: false
